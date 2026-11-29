@@ -15,7 +15,6 @@ and alerts per note (eval_alerts) in docs/results/ablation.md.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import time
 from dataclasses import dataclass

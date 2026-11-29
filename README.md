@@ -34,7 +34,7 @@ It runs **entirely on a laptop** (Apple M2, 8 GB, no GPU). No patient text leave
 | Unseen drugs (cold start) | **ROC-AUC 0.81 ± 0.01** (one drug new) · 0.71 ± 0.02 (both new) with the cold-aware chemical model |
 | Interaction knowledge base | 2,438 drugs · 353,186 interacting pairs (DrugBank + all 14 DDInter ATC classes), with severity, plus 11 cited high-alert rules |
 | Speed / memory | Interaction check 7 ms per patient · ~3.8 GB peak RAM |
-| Quality | 133 automated tests |
+| Quality | 162 offline unit/integration tests (+ 1 live-Ollama schema test) |
 
 ---
 
@@ -327,7 +327,7 @@ python scripts/train_ddi_xgboost.py                 # XGBoost predictor: 3 folds
 python scripts/eval_alerts.py                       # alerts vs alerts from the gold medication lists
 python scripts/eval_specificity.py --part b --llm   # LLM vs predictor on 200 frozen pairs (needs Ollama)
 python scripts/make_figures.py                      # redraw the result figures
-pytest                                              # 133 tests
+pytest                                              # automated test suite
 ```
 
 ---
@@ -341,12 +341,13 @@ athena/                 core package
 ├── extraction/         Branch A: LLM, rules, scispaCy, grounding, ensemble
 ├── verification/       Branch B: knowledge base, checker, XGBoost predictor
 ├── fusion/             sections, reconciliation, risk and tiers, report
-├── review/             audit log
+├── review/             audit log and reviewer corrections store
 └── eval/               n2c2 scorer
-app/                    Streamlit dashboard (+ design system, logo, local fonts)
+app/                    FastAPI API server (`server.py`) + Streamlit dashboard
+web/                    React + TypeScript workstation UI
 scripts/                build, evaluate, train and command-line tools
 configs/default.yaml    all tunable settings
-tests/                  114 automated tests
+tests/                  automated unit, API, and data tests
 docs/                   results and limitations
 data/demo/              synthetic demo patients
 ```

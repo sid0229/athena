@@ -18,7 +18,6 @@ from sklearn.metrics.pairwise import linear_kernel
 from athena.config import load_config
 from athena.data import n2c2
 from athena.extraction.chunking import chunk_text
-from athena.extraction.llm_extractor import FIELDS
 from athena.review.corrections import CorrectionsDB
 
 COLS = ["Strength", "Dosage", "Form", "Route", "Frequency", "Duration"]
