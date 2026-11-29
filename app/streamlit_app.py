@@ -68,9 +68,29 @@ def llm_online() -> bool:
         return False
 
 
-@st.cache_data(show_spinner=False, max_entries=32)
+from collections import OrderedDict
+from threading import Lock
+
+
+@st.cache_resource(show_spinner=False)
+def _analysis_store() -> tuple[OrderedDict[tuple[str, str], dict], Lock]:
+    return OrderedDict(), Lock()
+
+
 def run_analysis(text: str, mode: str) -> dict:
-    return analyze(text, extractor(mode), checker()).to_dict()
+    key = (hashlib.sha256(text.encode()).hexdigest(), mode)
+    store, lock = _analysis_store()
+    with lock:
+        if key in store:
+            store.move_to_end(key)
+            return store[key]
+    r = analyze(text, extractor(mode), checker()).to_dict()
+    if r["meta"]["extraction_mode"] == mode:
+        with lock:
+            store[key] = r
+            if len(store) > 32:
+                store.popitem(last=False)
+    return r
 
 
 def kb_meta() -> dict:
@@ -334,12 +354,14 @@ def finding_card(f: dict, idx: int, r: dict, decisions: dict):
     risk_lines = [x for x in expl if x.startswith("Risk ")]
     reasoning = [x for x in expl if not x.startswith("Risk ")]
 
-    with st.container(key=f"card-{tier}-{idx}"):
+    rk = r["meta"]["report_hash"][:8]
+    with st.container(key=f"card-{rk}-{tier}-{idx}"):
         # ---- primary content (always visible)
         sev = ""
         if is_int and ev.get("severity"):
-            derived = '<small>derived</small>' if ev.get("severity_basis") == "derived" else ""
-            sev = f'<span class="f-sev sev-{ev["severity"].lower()}">{esc(ev["severity"])}{derived}</span>'
+            basis = ev.get("severity_basis")
+            tag = '<small>derived</small>' if basis == "derived" else '<small>rule</small>' if basis == "rule" else ""
+            sev = f'<span class="f-sev sev-{ev["severity"].lower()}">{esc(ev["severity"])}{tag}</span>'
         title = _pair_title(f["title"]) if is_int else _finding_title(f, r)
         if is_int and ev.get("mechanisms"):
             summary = ev["mechanisms"][0]["text"]
@@ -378,26 +400,26 @@ def finding_card(f: dict, idx: int, r: dict, decisions: dict):
         if f["type"] not in ("NOT_CHECKED", "NOT_COVERED"):
             reviewer = _reviewer()
             hint = None if reviewer else "Set a reviewer in the sidebar first"
-            open_key = f"ovopen-{f['id']}"  # display-only: is the inline override panel open?
+            open_key = f"ovopen-{rk}-{f['id']}"  # display-only: is the inline override panel open?
             is_open = bool(st.session_state.get(open_key)) and bool(reviewer)
             c1, c2, _ = st.columns([1, 1.15, 1.9], vertical_alignment="center")
             with c1:
-                if st.button("Confirm", key=f"ok-{idx}", type="primary", icon=":material/check:",
+                if st.button("Confirm", key=f"ok-{rk}-{idx}", type="primary", icon=":material/check:",
                              disabled=not reviewer, help=hint, width="stretch"):
                     st.session_state[open_key] = False
                     _record(r, f, "confirm")
             with c2:
-                st.button("Override", key=f"ovt-{idx}", disabled=not reviewer, width="stretch",
+                st.button("Override", key=f"ovt-{rk}-{idx}", disabled=not reviewer, width="stretch",
                           icon=":material/expand_less:" if is_open else ":material/expand_more:",
                           icon_position="right", on_click=_toggle, args=(open_key,),
                           help=hint or ("Close override" if is_open else "Override this finding — a reason is required"))
             if is_open:
-                with st.container(key=f"ovpanel-{idx}"):
+                with st.container(key=f"ovpanel-{rk}-{idx}"):
                     st.html(f'<div class="ov-title">{icon("edit-note", 15)}Override decision</div>'
                             f'<div class="ov-sub">You are overriding: <b>{esc(title)}</b></div>')
                     reason = st.selectbox("Reason *", list(OVERRIDE_REASONS),
-                                          format_func=OVERRIDE_REASONS.get, key=f"rs-{idx}")
-                    note = st.text_area("Comment *" if reason == "other" else "Comment", key=f"cm-{idx}",
+                                          format_func=OVERRIDE_REASONS.get, key=f"rs-{rk}-{idx}")
+                    note = st.text_area("Comment *" if reason == "other" else "Comment", key=f"cm-{rk}-{idx}",
                                         height=84, placeholder=("Required when the reason is “Other”"
                                                                 if reason == "other" else "Optional comment…"))
                     h1, h2 = st.columns([2.2, 1], vertical_alignment="center")
@@ -405,7 +427,7 @@ def finding_card(f: dict, idx: int, r: dict, decisions: dict):
                         st.html('<div class="ov-help">Override decisions are recorded in the audit log '
                                 'with your name and the reason.</div>')
                     with h2:
-                        if st.button("Record override", key=f"ov-{idx}", type="primary", width="stretch",
+                        if st.button("Record override", key=f"ov-{rk}-{idx}", type="primary", width="stretch",
                                      disabled=reason == "other" and not note.strip()):
                             st.session_state[open_key] = False
                             _record(r, f, "override", reason, note)
@@ -413,12 +435,18 @@ def finding_card(f: dict, idx: int, r: dict, decisions: dict):
         # ---- evidence & reasoning (collapsed)
         with st.expander("View evidence & reasoning"):
             blocks = []
-            if ev.get("sources") or ev.get("mechanisms") or ev.get("ddinter_level"):
-                chips = "".join(chip("DDInter" if s == "ddinter" else "DrugBank", "accent", "database")
-                                for s in ev.get("sources", []))
+            if ev.get("sources") or ev.get("mechanisms") or ev.get("ddinter_level") or ev.get("rule"):
+                chips = "".join(
+                    chip("DDInter" if s == "ddinter" else "High-alert rule" if s == "rule" else "DrugBank",
+                         "accent", "database")
+                    for s in ev.get("sources", []))
                 if ev.get("severity_basis") == "derived":
                     chips += chip("Severity derived", "warn")
                 lines = []
+                if ev.get("rule"):
+                    rl = ev["rule"]
+                    lines.append(f"<li>High-alert rule: <b>{esc(rl.get('name', ''))}</b>"
+                                 + (f" ({esc(rl['source'])})" if rl.get("source") else "") + "</li>")
                 if ev.get("ddinter_level"):
                     lines.append(f"<li>DDInter grade: <b>{esc(ev['ddinter_level'])}</b></li>")
                 for m in ev.get("mechanisms", []):
@@ -454,9 +482,13 @@ def _toggle(key: str):
 
 
 def _record(r: dict, f: dict, action: str, reason: str | None = None, comment: str | None = None):
-    audit().record(reviewer=st.session_state.reviewer, case_id=case_id_for(st.session_state.note),
-                   report_hash=r["meta"]["report_hash"], finding_id=f["id"], finding_type=f["type"],
-                   tier=f["tier"], title=f["title"], action=action, reason_code=reason, comment=comment)
+    try:
+        audit().record(reviewer=st.session_state.reviewer, case_id=case_id_for(st.session_state.note),
+                       report_hash=r["meta"]["report_hash"], finding_id=f["id"], finding_type=f["type"],
+                       tier=f["tier"], title=f["title"], action=action, reason_code=reason, comment=comment)
+    except ValueError as e:
+        st.error(f"Could not record decision: {e}")
+        return
     st.toast(f"{'Confirmed' if action == 'confirm' else 'Override recorded'} · audit log updated",
              icon=":material/verified:")
     st.rerun()
@@ -535,8 +567,9 @@ def reconciliation(r: dict, text: str):
             f = by_id.get(f"OMIT:{m['id']}")
             explained = f is not None and f["tier"] == "info"
             order = 1 if explained else 0
-            dose = f'{esc(adm_s)} {arrow} <span class="rc-gone">Not on discharge list</span>'
-            badge = (f'<span class="badge tier-info">{icon("info", 12)}Stopped / held</span>' if explained else
+            st_lbl = _cap(m.get("text_status") or "Stopped / held") if explained else "Not on discharge list"
+            dose = f'{esc(adm_s)} {arrow} <span class="rc-gone">{esc(st_lbl)}</span>'
+            badge = (f'<span class="badge tier-info">{icon("info", 12)}{esc(_cap(m.get("text_status") or "Stopped / held"))}</span>' if explained else
                      f'<span class="badge tier-review">{icon("triangle-alert", 12)}Omission</span>')
         elif m["in_discharge"] and not m["in_admission"]:
             order = 3
@@ -544,10 +577,19 @@ def reconciliation(r: dict, text: str):
             badge = f'<span class="badge tier-info">{icon("plus", 12)}New medication</span>'
         else:
             changed = f"DOSE:{m['id']}" in by_id
-            order = 2 if changed else 4
-            dose = f'{esc(adm_s)} {arrow} {esc(dis_s)}' if changed else esc(dis_s)
-            badge = (f'<span class="badge tier-review">{icon("repeat", 12)}Dose change</span>' if changed
-                     else f'<span class="rc-same">{icon("check", 13, 2.4)}Unchanged</span>')
+            both_known = bool(m["admission_attributes"].get("Strength") and m["attributes"].get("Strength"))
+            if changed:
+                order = 2
+                dose = f'{esc(adm_s)} {arrow} {esc(dis_s)}'
+                badge = f'<span class="badge tier-review">{icon("repeat", 12)}Dose change</span>'
+            elif both_known:
+                order = 4
+                dose = esc(dis_s)
+                badge = f'<span class="rc-same">{icon("check", 13, 2.4)}Unchanged</span>'
+            else:
+                order = 2
+                dose = f'{esc(adm_s)} {arrow} {esc(dis_s)}'
+                badge = f'<span class="badge tier-info">{icon("info", 12)}Dose not verified</span>'
         rows.append((order, name.lower(), f'<div class="rc-row"><div class="rc-main"><div class="rc-name">{esc(name)}</div>'
                      f'<div class="rc-dose">{dose}</div></div><div class="rc-badge">{badge}</div></div>'))
     rows.sort()
@@ -591,7 +633,7 @@ def note_view(r: dict, text: str):
     spans = sorted((mm["start"], mm["end"], m["id"], m["name"]) for m in r["medications"] for mm in m["mentions"])
     out, pos = [], 0
     for s, e, mid, name in spans:
-        if s < pos:
+        if s < pos or s < 0:
             continue
         out.append(esc(text[pos:s]))
         out.append(f'<mark class="d{" hot" if mid in hot else ""}" title="{esc(disp(name))}">{esc(text[s:e])}</mark>')
@@ -624,8 +666,9 @@ def run_details(r: dict, cid: str = ""):
 def _apply_query_params():
     """Shortcuts for demos: ?demo=1..N loads a synthetic note, ?mode=rules|hybrid, ?reviewer=Name."""
     qp = st.query_params
-    if "mode" in qp and qp["mode"] in MODES:
+    if "mode" in qp and qp["mode"] in MODES and not st.session_state.get("_mode_qp_applied"):
         st.session_state.mode = qp["mode"]
+        st.session_state._mode_qp_applied = True
     if "reviewer" in qp and not st.session_state.get("reviewer"):
         st.session_state.reviewer = qp["reviewer"]
     if "demo" in qp and not st.session_state.get("_demo_loaded"):
@@ -719,10 +762,10 @@ def audit_page():
            "Every confirm and override, append-only and hash-chained. Rows cannot be edited or deleted; "
            "any tampering breaks the chain.")
     if ok:
-        st.html(f'<div class="notice ok">{icon("shield-check", 16)}<div><b>Chain intact</b>'
+        st.html(f'<div class="notice ok">{icon("shield-check", 16)}<div><b>Chain intact</b> — '
                 f'{len(entries)} {"entry" if len(entries) == 1 else "entries"} verified from the first row.</div></div>')
     else:
-        st.html(f'<div class="notice bad">{icon("triangle-alert", 16)}<div><b>Chain broken at row {bad}</b>'
+        st.html(f'<div class="notice bad">{icon("triangle-alert", 16)}<div><b>Chain broken at row {bad}</b> — '
                 "The log file was modified outside Athena.</div></div>")
     if not entries:
         st.html('<div class="empty" style="margin-top:16px">No decisions recorded yet.</div>')
@@ -775,7 +818,7 @@ def audit_page():
 
 def about_page():
     sidebar()
-    st.html('<div class="about-brand"><img src="app/static/athena-full.png" alt="Athena — Medication Safety logo"></div>')
+    st.html('<div class="about-brand"><img src="/app/static/athena-full.png" alt="Athena — Medication Safety logo"></div>')
     header("How it works", "Neuro-symbolic medication safety",
            "A local language model reads; verified databases decide; a reviewer confirms.")
     st.html(f"""<div class="about-grid">

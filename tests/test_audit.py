@@ -78,3 +78,22 @@ def test_truncation_from_the_end_is_detected(tmp_path):
     with pytest.raises(ValueError, match="verification"):
         log.record(reviewer="r", case_id="c", report_hash="h", finding_id="f9", finding_type="INTERACTION",
                    tier="critical", title="t", action="confirm")
+
+
+def test_corrupt_or_missing_anchor_and_concurrent_writes(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    log = AuditLog(tmp_path / "c.db")
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        list(ex.map(lambda i: log.record(reviewer=f"r{i}", case_id="c", report_hash="h",
+                                         finding_id=f"f{i}", finding_type="INTERACTION",
+                                         tier="critical", title="t", action="confirm"), range(12)))
+    assert len(log.entries()) == 12 and log.verify() == (True, None)
+
+    log.anchor.write_text("{corrupt json")
+    ok, _ = log.verify()
+    assert not ok
+
+    log.anchor.unlink()
+    ok, _ = log.verify()
+    assert not ok

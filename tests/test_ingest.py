@@ -41,10 +41,13 @@ def test_txt_with_bom():
 
 def test_docx_paragraphs_and_table_rows_in_order():
     body = ('<w:p><w:r><w:t>Discharge Medications:</w:t></w:r></w:p>'
+            '<w:sdt><w:sdtContent><w:p><w:r><w:t>Lisinopril 10 mg daily</w:t></w:r></w:p></w:sdtContent></w:sdt>'
             '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Warfarin</w:t></w:r></w:p></w:tc>'
             '<w:tc><w:p><w:r><w:t>5 mg daily</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
             '<w:p><w:r><w:t>Aspirin</w:t><w:tab/><w:t>81 mg</w:t></w:r></w:p>')
-    assert extract_text("n.docx", _docx(body)) == "Discharge Medications:\nWarfarin\t5 mg daily\nAspirin\t81 mg\n"
+    assert extract_text("n.docx", _docx(body)) == (
+        "Discharge Medications:\nLisinopril 10 mg daily\nWarfarin\t5 mg daily\nAspirin\t81 mg\n"
+    )
 
 
 def test_digital_pdf():
@@ -72,8 +75,12 @@ def test_extract_endpoint(tmp_path, monkeypatch):
     from athena.config import ROOT
     monkeypatch.setenv("ATHENA_AUDIT_DB", str(tmp_path / "audit.db"))
     sys.path.insert(0, str(ROOT / "app"))
-    c = TestClient(importlib.import_module("server").app)
+    server = importlib.import_module("server")
+    importlib.reload(server)
+    c = TestClient(server.app)
     r = c.post("/api/extract?filename=n.pdf", content=_pdf(["Simvastatin 40 mg"]))
     assert r.status_code == 200 and "Simvastatin 40 mg" in r.json()["text"]
+    r_txt = c.post("/api/extract?filename=n.txt", content="\ufeffMetoprolol 25 mg\r\n".encode())
+    assert r_txt.status_code == 200 and r_txt.json()["text"] == "Metoprolol 25 mg\n"
     r = c.post("/api/extract?filename=n.pdf", content=b"junk")
     assert r.status_code == 400 and "could not be read" in r.json()["detail"]

@@ -158,3 +158,27 @@ def test_route_without_specific_concept_stays_systemic(checker):
     a = checker.check(["fentanyl", "midazolam"])
     b = checker.check([Medication("fentanyl", route="topical"), "midazolam"])
     assert [p.severity for p in a.interactions] == [p.severity for p in b.interactions] != []
+
+
+def test_ddinter_covered_even_with_empty_ddinter_home_when_all_files_loaded(checker):
+    # Concepts whose primary ATC file wasn't in a single home prefix (e.g. carbidopa) are still DDInter-checked when >=14 files loaded
+    kb = checker.kb
+    no_home = next((c for c in kb.concepts.values() if c.in_ddinter and not c.ddinter_home), None)
+    assert no_home is not None
+    r = checker.check([no_home.name, "warfarin"])
+    assert "ddinter" in find(r, no_home.name, "warfarin").checked_sources
+
+
+def test_high_alert_rule_sets_rule_severity_basis_even_over_derived(checker):
+    # meperidine + moclobemide is flagged by serotonin syndrome high-alert rule (rule severity basis, Major)
+    r = checker.check(["meperidine", "moclobemide"])
+    p = find(r, "meperidine", "moclobemide")
+    assert p.status is PairStatus.INTERACTION
+    assert p.severity == "Major"
+    assert p.severity_basis == "rule"
+    assert p.rule is not None
+
+
+def test_cross_route_duplicate_therapy_detected(checker):
+    r = checker.check([Medication("timolol", route="oral"), Medication("timolol", route="ophthalmic")])
+    assert any("timolol" in d.concept.name for d in r.duplicates)

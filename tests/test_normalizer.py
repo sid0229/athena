@@ -113,3 +113,17 @@ def test_mimic_coverage_floor(norm):
         status[norm.normalize(name).status] += n
     specific = status["mapped"] + status["unmapped"] + status["ambiguous"]
     assert status["mapped"] / specific >= 0.88  # 90.9% when built
+
+
+def test_ivig_heparin_flush_and_abbr_combo(norm):
+    ivig = norm.normalize("IVIG")
+    assert ivig.status == "mapped" and "immunoglobulin" in ivig.drugs[0]
+
+    flush = norm.normalize("heparin flush")
+    assert flush.status == "mapped" and flush.drugs == ("heparin (flush)",)
+
+    saline = norm.normalize("normal saline flush")
+    assert saline.status == "non_drug"
+
+    combo = norm.normalize("Lisinopril/HCTZ")
+    assert combo.status == "mapped" and set(combo.drugs) == {"lisinopril", "hydrochlorothiazide"}

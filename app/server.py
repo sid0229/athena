@@ -18,6 +18,7 @@ from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -27,7 +28,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware  # noqa: E402
 from fastapi.responses import FileResponse, Response  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from starlette.concurrency import run_in_threadpool  # noqa: E402
-from pydantic import BaseModel  # noqa: E402
+from pydantic import BaseModel, Field  # noqa: E402
 
 from athena.extraction.pipeline import MedicationExtractor  # noqa: E402
 from athena.fusion.report import analyze, analyze_medications  # noqa: E402
@@ -45,6 +46,17 @@ PRIOR_LIST_HEADER = "Medications on Admission:"
 app = FastAPI(title="Athena", docs_url=None, redoc_url=None)
 # Only answer requests addressed to this machine (blocks DNS-rebinding pages in the browser).
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    if request.url.path.startswith("/api/"):
+        resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
 
 
 # ---------------------------------------------------------------- shared resources (unchanged backend)
@@ -196,20 +208,39 @@ class DecisionIn(BaseModel):
     comment: str | None = None
 
 
+class MedItemIn(BaseModel):
+    id: str | None = None
+    name: str
+    raw: str | None = None
+    status: str = "active"
+    norm_status: str | None = None
+    attributes: dict[str, str] = Field(default_factory=dict)
+    in_admission: bool = False
+    in_discharge: bool = True
+    mentions: list[dict[str, Any]] | None = None
+    admission_attributes: dict[str, str] | None = None
+    text_status: str | None = None
+    confidence: float | None = None
+    confidence_parts: dict[str, float] | None = None
+
+
 class CorrectIn(BaseModel):
     report_hash: str
     reviewer: str
-    medications: list[dict]
+    medications: list[MedItemIn]
     comment: str | None = None
     text: str | None = None
 
 
 @app.get("/api/meta")
 def meta():
-    kb = dict(checker().kb.con.execute("SELECT key, value FROM meta"))
+    with _lock:
+        kb = dict(checker().kb.con.execute("SELECT key, value FROM meta"))
+        model = extractor("hybrid").llm.model
+        online = llm_online()
     demos = [{"id": p.stem, "name": _pretty_title(p.stem.split("_", 1)[-1]), "text": p.read_text()}
              for p in sorted(DEMO_DIR.glob("*.txt"))]
-    return {"version": VERSION, "model": extractor("hybrid").llm.model, "llm_online": llm_online(),
+    return {"version": VERSION, "model": model, "llm_online": online,
             "kb": {"concepts": int(kb["concepts"]), "pairs": int(kb["pairs"]), "built": kb.get("built"),
                    "sources": kb.get("sources")},
             "modes": MODES, "override_reasons": OVERRIDE_REASONS, "demos": demos}
@@ -227,8 +258,10 @@ def api_analyze(body: AnalyzeIn):
         raise HTTPException(400, "empty note")
     r = run_analysis(text, body.mode)
     cid = case_id_for(text)
+    with _lock:
+        signals = ml_signals(r)
     decisions = audit().latest_decisions(cid, r["meta"]["report_hash"])
-    return {"report": r, "text": text, "case_id": cid, "display_names": display_names(r), "ml_signals": ml_signals(r),
+    return {"report": r, "text": text, "case_id": cid, "display_names": display_names(r), "ml_signals": signals,
             "decisions": {k: _entry(v) for k, v in decisions.items()}}
 
 
@@ -268,37 +301,30 @@ def api_decision(body: DecisionIn):
 
 @app.post("/api/correct")
 def api_correct(body: CorrectIn):
-    if not body.reviewer or not body.reviewer.strip():
+    reviewer = (body.reviewer or "").strip()
+    if not reviewer:
         raise HTTPException(400, "reviewer name is required")
+    if any(not m.name.strip() for m in body.medications):
+        raise HTTPException(400, "all medications must have a drug name")
     with _cache_lock:
         saved = _reports.get(body.report_hash)
-    if saved is not None:
-        text = saved["text"]
-        cid = saved["case_id"]
-        orig_meds = saved["report"]["medications"]
-    elif body.text and body.text.strip():
-        text = body.text
-        cid = case_id_for(text)
-        orig_meds = []
-    else:
+    if saved is None:
         raise HTTPException(409, "This report is no longer loaded on the server — analyze the note again.")
+    text = saved["text"]
+    cid = saved["case_id"]
+    orig_meds = saved["report"]["medications"]
 
     with _lock:
-        r = analyze_medications(body.medications, text=text, checker=checker()).to_dict()
-
-    note_hash = hashlib.sha256(text.encode()).hexdigest()
-    corrections().record(
-        note_hash=note_hash,
-        original_extraction=orig_meds,
-        corrected_list=r["medications"],
-        reviewer=body.reviewer.strip(),
-        case_id=cid,
-        note_text=text,
-    )
+        r = analyze_medications(
+            [m.model_dump(exclude_none=True) for m in body.medications],
+            text=text,
+            checker=checker(),
+        ).to_dict()
+        signals = ml_signals(r)
 
     try:
         audit().record(
-            reviewer=body.reviewer.strip(),
+            reviewer=reviewer,
             case_id=cid,
             report_hash=r["meta"]["report_hash"],
             finding_id="CORRECTION",
@@ -311,6 +337,20 @@ def api_correct(body: CorrectIn):
     except ValueError as e:
         raise HTTPException(400, str(e))
 
+    note_hash = hashlib.sha256(text.encode()).hexdigest()
+    corrections().record(
+        note_hash=note_hash,
+        original_extraction=orig_meds,
+        corrected_list=r["medications"],
+        reviewer=reviewer,
+        case_id=cid,
+        note_text=text,
+    )
+    if extractor("hybrid").use_corrections:
+        extractor.cache_clear()
+        with _cache_lock:
+            _cache.clear()
+
     with _cache_lock:
         _reports[r["meta"]["report_hash"]] = {"report": r, "text": text, "case_id": cid}
         if len(_reports) > 256:
@@ -322,7 +362,7 @@ def api_correct(body: CorrectIn):
         "text": text,
         "case_id": cid,
         "display_names": display_names(r),
-        "ml_signals": ml_signals(r),
+        "ml_signals": signals,
         "decisions": {k: _entry(v) for k, v in decisions.items()},
     }
 
@@ -360,16 +400,21 @@ def api_status():
 # ---------------------------------------------------------------- built web app
 
 if DIST.exists():
-    app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
+    if (DIST / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
 
     _DIST = DIST.resolve()
 
     @app.get("/{path:path}")
     def spa(path: str):
+        if path == "api" or path.startswith("api/"):
+            raise HTTPException(404)
         f = (DIST / path).resolve()
         if not f.is_relative_to(_DIST):  # "/../../configs/..." must never leave web/dist
             raise HTTPException(404)
-        return FileResponse(f if path and f.is_file() else DIST / "index.html")
+        target = f if path and f.is_file() else DIST / "index.html"
+        headers = {"Cache-Control": "no-cache"} if target == DIST / "index.html" else None
+        return FileResponse(target, headers=headers)
 
 
 if __name__ == "__main__":

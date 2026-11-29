@@ -2,8 +2,8 @@ import { ChevronDown, Download, ShieldCheck, TriangleAlert } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
 import type { Decision, Meta } from '../types'
-import { fmtTs, shortHash } from '../lib'
-import { Button, Spinner, cx } from '../components/ui'
+import { fmtTs, shortHash, cx } from '../lib'
+import { Button, Spinner } from '../components/ui'
 
 const RECENT = 5  // newest decisions shown before "show all"
 
@@ -14,27 +14,38 @@ export function AuditSystem({ meta, mode, setMode, llmOnline, refreshKey }: {
   const [open, setOpen] = useState<number | null>(null)
   const [showAll, setShowAll] = useState(false)
   const [verifying, setVerifying] = useState(false)
-  const [verified, setVerified] = useState<string | null>(null)
+  const [verifiedState, setVerifiedState] = useState<{ key: number; ok: boolean; msg: string } | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [todayStr] = useState(() => new Date().toDateString())
   const load = useCallback(() => api.audit().then(r => { setLog(r); setLoadError(null) })
     .catch(e => setLoadError(`Could not load the audit log: ${(e as Error).message}`)), [])
-  useEffect(() => { load(); setVerified(null) }, [load, refreshKey])  // a new decision makes "verified" stale
+  useEffect(() => { load() }, [load, refreshKey])
 
   const verify = async () => {
     setVerifying(true)
     try {
       const r = await api.audit()
       setLog(r)
-      setVerified(r.chain_ok ? `Chain intact · ${r.entries.length} entries verified` : `Chain broken at row ${r.broken_at}`)
+      setVerifiedState({
+        key: refreshKey,
+        ok: r.chain_ok,
+        msg: r.chain_ok ? `Chain intact · ${r.entries.length} entries verified` : `Chain broken at row ${r.broken_at}`,
+      })
     } catch (e) {
-      setVerified(`Verification failed: ${(e as Error).message}`)
+      setVerifiedState({ key: refreshKey, ok: false, msg: `Verification failed: ${(e as Error).message}` })
     } finally { setVerifying(false) }
   }
+  const verified = verifiedState && verifiedState.key === refreshKey ? verifiedState : null
   // entries are UTC; "today" is the reviewer's local day
-  const nToday = log?.entries.filter(e => new Date(e.ts).toDateString() === new Date().toDateString()).length ?? 0
+  const nToday = log?.entries.filter(e => new Date(e.ts).toDateString() === todayStr).length ?? 0
 
   return (
     <div className="mx-auto max-w-[1320px]">
+      {log && !log.chain_ok && (
+        <div role="alert" className="mb-6 flex items-center gap-2 rounded-md border border-critical-line bg-critical-soft px-4 py-3 text-sm font-medium text-critical">
+          <TriangleAlert size={16} />The audit log was modified outside Athena (chain broken at row {log.broken_at}).
+        </div>
+      )}
       <Section title="Audit Log" sub="Decision ledger · append-only, hash-chained"
         right={<>
           <span className="eyebrow">{nToday} entr{nToday === 1 ? 'y' : 'ies'} recorded today</span>
@@ -101,22 +112,17 @@ export function AuditSystem({ meta, mode, setMode, llmOnline, refreshKey }: {
         </Row>
         <Row title="Local runtime status"
           desc={<span className="meta flex items-center gap-1.5"><span className={cx('size-2', llmOnline ? 'bg-ok' : 'bg-critical')} />
-            {meta.model} · {llmOnline ? 'Online' : 'Offline — rules fallback'} · Ollama on localhost (Apple Metal)</span>}>
+            {meta.model} · {llmOnline ? 'Online' : 'Offline — rules fallback'} · Ollama on localhost</span>}>
           <span className="meta rounded-md border border-line px-2.5 py-1.5">localhost only</span>
         </Row>
         <Row title="Knowledge base"
           desc={<span className="meta">DrugBank + DDInter · {meta.kb.concepts.toLocaleString()} drugs · {meta.kb.pairs.toLocaleString()} interacting pairs{meta.kb.built ? ` · built ${meta.kb.built}` : ''}</span>}>
           <div className="flex items-center gap-3">
-            {verified && <span className={cx('meta', log?.chain_ok ? 'text-ok' : 'text-critical')}>{verified}</span>}
+            {verified && <span className={cx('meta', verified.ok ? 'text-ok' : 'text-critical')}>{verified.msg}</span>}
             <Button onClick={verify} disabled={verifying} icon={verifying ? <Spinner /> : <ShieldCheck size={15} strokeWidth={1.75} />}>Verify audit chain</Button>
           </div>
         </Row>
       </div>
-      {log && !log.chain_ok && (
-        <div className="mt-4 flex items-center gap-2 rounded-md border border-critical-line bg-critical-soft px-3 py-2 text-sm text-critical">
-          <TriangleAlert size={15} />The audit log was modified outside Athena (chain broken at row {log.broken_at}).
-        </div>
-      )}
       <div className="mt-8 flex items-center justify-between border-t border-line pt-4">
         <span className="eyebrow">Ledger head: <span className="font-mono">{log?.entries[0] ? shortHash(log.entries[0].row_hash, 12) : '—'}</span></span>
         <span className="eyebrow">Decision support only · not a medical device</span>

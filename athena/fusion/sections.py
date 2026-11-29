@@ -31,13 +31,14 @@ _INLINE = re.compile(r"(?:^|\s)(sig|disp|refills?|qty|dose|doses|instructions|no
                      r"start|stop|indication|duration|route|frequency|tablets?|capsules?|patch|scale)$", re.I)
 # Section titles that always end a medication list.
 _KNOWN_END = re.compile(
-    r"^(discharge (disposition|diagnos[ie]s|condition|instructions|followup|follow-up)|disposition|"
+    r"^(discharge (disposition|diagnos[ie]s|condition|instructions|followup|follow-up|labs?)|disposition|"
     r"facility|follow ?-?up( instructions)?|followup instructions|attending|physical exam|pertinent results|"
-    r"brief hospital course|hospital course|allergies|chief complaint|history|past medical history|"
-    r"past surgical history|social history|family history|major surgical or invasive procedure|"
-    r"labs?|imaging|studies|assessment|plan|assessment and plan|impression|condition at discharge|"
+    r"brief hospital course|hospital course|(drug )?allerg(y|ies)( and intolerances)?|chief complaint|history|"
+    r"past medical history|past surgical history|social history|family history|major surgical or invasive procedure|"
+    r"(pertinent )?labs?|imaging|studies|assessment|plan|assessment and plan|impression|condition at discharge|"
     r"diagnos[ie]s|instructions|patient instructions|signed|dictated by|completed by|service|procedures?|"
-    r"wound care|diet|activity|code status|primary diagnosis|secondary diagnos[ie]s)$", re.I)
+    r"wound care|diet|activity|code status|primary diagnosis|secondary diagnos[ie]s|"
+    r"immunizations?|med(?:ication)?s? reconciliation)$", re.I)
 _DOSEY = re.compile(r"\d|\b(mg|mcg|units?|tabs?|caps?|po|iv|daily|bid|tid|prn|sig)\b", re.I)
 
 

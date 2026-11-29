@@ -122,9 +122,9 @@ def label(text: str) -> str:
 def css() -> str:
     return """
 <style>
-@font-face{font-family:'Figtree';src:url('app/static/fonts/Figtree-var.woff2') format('woff2');font-weight:300 900;font-display:swap}
-@font-face{font-family:'Atkinson Hyperlegible';src:url('app/static/fonts/AtkinsonHyperlegible-400.woff2') format('woff2');font-weight:400;font-display:swap}
-@font-face{font-family:'Atkinson Hyperlegible';src:url('app/static/fonts/AtkinsonHyperlegible-700.woff2') format('woff2');font-weight:700;font-display:swap}
+@font-face{font-family:'Figtree';src:url('/app/static/fonts/Figtree-var.woff2') format('woff2');font-weight:300 900;font-display:swap}
+@font-face{font-family:'Atkinson Hyperlegible';src:url('/app/static/fonts/AtkinsonHyperlegible-400.woff2') format('woff2');font-weight:400;font-display:swap}
+@font-face{font-family:'Atkinson Hyperlegible';src:url('/app/static/fonts/AtkinsonHyperlegible-700.woff2') format('woff2');font-weight:700;font-display:swap}
 
 /* ===================================================================== tokens */
 :root{
@@ -320,18 +320,8 @@ div[class*="st-key-card-info"]::before{background:var(--inf)}
 .f-title{font-family:var(--font-head);font-weight:700;font-size:var(--fs-card);color:var(--text-primary);margin:var(--s3) 0 var(--s1);line-height:1.3}
 .f-summary{font-size:15px;color:#2E3D55;margin:0 0 var(--s3)}
 .f-label{font-size:var(--fs-eyebrow);letter-spacing:.09em;text-transform:uppercase;color:var(--text-secondary);font-weight:700;margin:var(--s2) 0 6px}
-.f-why{margin:0;padding-left:20px;color:#2E3D55;font-size:15px;line-height:1.55}
-.f-why li{margin:2px 0}
-.f-foot{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s5);align-items:center;font-size:var(--fs-meta);color:var(--text-secondary);
-  border-top:1px solid var(--border-soft);padding-top:var(--s3);margin-top:var(--s3)}
-.f-foot b{color:var(--text-primary);font-variant-numeric:tabular-nums}
 .verify{display:inline-flex;gap:6px;align-items:center;font-size:var(--fs-small);color:var(--rev);background:var(--rev-bg);
   border:1px solid var(--rev-line);border-radius:var(--r-badge);padding:3px 8px;margin:var(--s1) 0 var(--s2)}
-.decision{display:flex;align-items:center;gap:var(--s2);font-size:var(--fs-small);padding:var(--s2) var(--s3);border-radius:var(--r-input);margin:var(--s1) 0}
-.decision.d-confirm{background:var(--success-soft);color:var(--success);border:1px solid #BFE3D2}
-.decision.d-override{background:var(--surface-soft);color:var(--text-primary);border:1px solid var(--border)}
-.decision small{color:var(--text-secondary);margin-left:auto}
-.override-hint{font-size:var(--fs-meta);color:var(--text-secondary)}
 
 /* finding card v2: collapsed by default */
 div[class*="st-key-card-"]{padding:var(--s5) var(--s5) var(--s2) var(--s6)!important}
@@ -456,18 +446,6 @@ div[class*="st-key-panel-recon"] textarea{font-family:var(--font-body)!important
 
 /* ===================================================================== reconciliation */
 .recon{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow);overflow:hidden}
-.recon-head,.recon-row{display:grid;grid-template-columns:minmax(0,1fr) 28px minmax(0,1fr);gap:var(--s2);align-items:center;
-  padding:var(--s3) var(--s4)}
-.recon-head{background:var(--surface-soft);border-bottom:1px solid var(--border);font-size:var(--fs-eyebrow);letter-spacing:.09em;
-  text-transform:uppercase;font-weight:700;color:var(--text-secondary)}
-.recon-row{border-bottom:1px solid var(--border-soft)}
-.recon-row:last-child{border-bottom:0}
-.rc-name{font-weight:700;font-size:15px;color:var(--text-primary);line-height:1.3}
-.rc-dose{font-size:var(--fs-meta);color:var(--text-secondary)}
-.rc-none{font-size:var(--fs-small);color:var(--text-secondary);font-style:italic}
-.rc-arrow{color:var(--text-muted);text-align:center}
-.rc-arrow.gone{color:var(--crit)}
-.rc-badge{margin-top:6px}
 .recon-foot{padding:var(--s2) var(--s4);font-size:var(--fs-meta);color:var(--text-secondary);background:var(--surface-soft);border-top:1px solid var(--border)}
 
 /* ===================================================================== medication table */

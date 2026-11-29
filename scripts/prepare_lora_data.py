@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from athena.config import load_config
+from athena.config import ROOT, load_config
 from athena.data import n2c2
 from athena.extraction.chunking import chunk_text
 from athena.extraction.corrections_fewshot import build_train_corrections_bank
@@ -55,7 +55,7 @@ def format_note_chunks(notes, cfg: dict, system_prompt: str) -> list[dict]:
 def main():
     cfg = load_config()["extraction"]
     system = _prompt()
-    out_dir = Path("data/processed/lora")
+    out_dir = ROOT / "data" / "processed" / "lora"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print("Building training dataset from n2c2 train gold + train corrections...")

@@ -3,6 +3,14 @@ import { tallMan } from './tallman'
 
 export const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s)
 
+export const ICON = { size: 16, strokeWidth: 1.75 } as const
+export function cx(...c: (string | false | null | undefined)[]) { return c.filter(Boolean).join(' ') }
+
+export type Page = 'input' | 'triage' | 'diff' | 'meds' | 'analytics' | 'audit'
+export const SIDEBAR_W = { open: 248, closed: 68 }
+export const ROLES = ['Clinical pharmacist', 'Clinical reviewer', 'Physician', 'Student reviewer']
+export const MOD = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'
+
 /** 'acetylsalicylic acid' -> 'Aspirin (acetylsalicylic acid)'; handles 'a + b'; look-alike names get
  *  Tall Man lettering (hydrOXYzine / hydrALAZINE). Display only. */
 export function disp(name: string, names: Record<string, string>): string {

@@ -22,7 +22,7 @@ ABBREVIATIONS = {
     "asa": "aspirin", "apap": "acetaminophen", "hctz": "hydrochlorothiazide",
     "ntg": "nitroglycerin", "mso4": "morphine", "ms contin": "morphine",
     "mgso4": "magnesium sulfate", "kcl": "potassium chloride", "nacl": "sodium chloride",
-    "pcn": "penicillin", "tpa": "alteplase", "ivig": "immune globulin",
+    "pcn": "penicillin", "tpa": "alteplase", "ivig": "human immunoglobulin g (intravenous)",
     "coumadin": "warfarin", "lasix": "furosemide", "tylenol": "acetaminophen",
     "zosyn": "piperacillin + tazobactam", "vanc": "vancomycin", "vanco": "vancomycin",
     "dilaudid": "hydromorphone", "ativan": "lorazepam",
@@ -53,6 +53,7 @@ ABBREVIATIONS = {
     "novolog mix": "insulin aspart (aspart)", "potassium": "potassium chloride", "k": "potassium chloride",
     "magnesium": "magnesium cation", "bactrim ds": "sulfamethoxazole + trimethoprim",
     "tylenol #3": "acetaminophen + codeine", "tylenol with codeine": "acetaminophen + codeine",
+    "heparin flush": "heparin (flush)",
 }
 
 # Drug classes / generic references. n2c2 annotates these as Drug, but they name
@@ -80,7 +81,7 @@ NON_DRUG_PATTERNS = [
     r"\b(dextrose|sodium chloride|sterile water|lactated ringer|normocarb|iso-osmotic|normal saline|saline)\b",
     r"^(vial|bag|syringe|soln|flush|excel bag|mini bag|amp)\.?$",
     r"^(fluids?|iv fluids?|blood|blood products?|ffp|prbcs?|prbc's|rbcs?|platelets?|cryo|cryoprecipitate|contrast|iv contrast|d50|d50w)$",
-    r"\bflush\b",
+    r"^(?:(?:normal\s+)?saline|ns|sw|sterile water)\s+flush\b|^(?:iv\s+)?flush$",
 ]
 _NON_DRUG = [re.compile(p) for p in NON_DRUG_PATTERNS]
 
@@ -90,7 +91,7 @@ SALT_AND_FORM_WORDS = (
     "bromide|chloride|hyclate|lactate|gluconate|disodium|dihydrate|monohydrate|"
     "syringe|neb|nebulizer|soln|solution|inj|injection|tab|tablet|tablets|cap|capsule|capsules|"
     "powder|liquid|oral|susp|suspension|ointment|cream|gel|lotion|patch|drops|enema|inhaler|hfa|"
-    "spray|nasal|ophthalmic|ophth|topical|jelly|mdi|diskus|discus|respimat|flexpen|kwikpen|solostar|preserv|free|generic|rectal|er|sr|xl|xr|cr|dr|ec|odt|disintegrating|"
+    "spray|nasal|ophthalmic|ophth|topical|jelly|mdi|diskus|discus|respimat|flexpen|kwikpen|solostar|preserv|free|generic|rectal|er|sr|xl|cr|dr|ec|odt|disintegrating|"
     "extended|release|immediate|delayed|chewable|pf|p\\.f|sl|iv|po|pr|im|sc|subq|pca|"
     "premix|desensitization|vial|bag|flush|mini|plus|excel|"
     # frequency / sig words that follow the drug name in medication lists
@@ -154,12 +155,28 @@ class DrugNormalizer:
         parts = [p for p in _COMBO_SPLIT.split(s) if p]
         if len(parts) < 2:
             return None
+        use_abbrev = self.ablation.get("normalizer_abbreviations", True)
+        use_salt = self.ablation.get("normalizer_salt_stripping", True)
         found = []
         for p in parts:
-            hit = self._lookup(p) or self._lookup(_strip_salts(p))
-            if not hit or len(hit) != 1:
+            cands = [p]
+            if use_abbrev and p in ABBREVIATIONS:
+                cands.append(ABBREVIATIONS[p])
+            if use_salt:
+                st = _strip_salts(p)
+                cands.append(st)
+                if use_abbrev and st in ABBREVIATIONS:
+                    cands.append(ABBREVIATIONS[st])
+            hit = None
+            used_cand = ""
+            for cand in cands:
+                if cand and (h := self._lookup(cand)):
+                    hit = h
+                    used_cand = cand
+                    break
+            if not hit or (len(hit) != 1 and " + " not in used_cand):
                 return None
-            found.append(hit[0])
+            found.extend(hit)
         return found
 
     def normalize(self, raw: str) -> Normalized:

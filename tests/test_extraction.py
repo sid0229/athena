@@ -146,3 +146,47 @@ def test_fewshot_extractor_init_and_pipeline():
 
     med_ex = MedicationExtractor("hybrid", llm=fs)
     assert med_ex.fewshot is True
+
+
+def test_slot_repair_percent_and_preserves_valid_slot():
+    from athena.extraction.slot_repair import detect
+
+    assert detect("0.5%") == "strength"
+    fixed, _ = repair(RawMed("Drug", strength="PO", route="IV"))
+    assert fixed.route == "IV" and fixed.strength == ""
+
+
+def test_lab_sections_ignore_inline_lab_subheaders_and_slash_abbrevs():
+    from athena.extraction.pipeline import MedicationExtractor
+    from athena.extraction.rules import dictionary_spans
+
+    text = "Pertinent Results:\nWBC: 12.4, heparin level 0.4\n\nDischarge Medications:\n1. tmp/smx 800-160 mg PO BID\n"
+    r = MedicationExtractor("rules").extract(text)
+    names = [m.drug.text.lower() for m in r.mentions]
+    assert "heparin" not in names
+    assert any("tmp/smx" in sp.text.lower() for sp in dictionary_spans(text))
+
+
+def test_align_attribute_priority_and_overlap_merge():
+    t = (
+        "Medications:\n"
+        "1. Lasix 40 mg Tablet PO DAILY\n"
+        "Summary:\nLasix held."
+    )
+    c1 = chunk_text(t, 4000, 300)[0]
+    # Unanchored status-only row listed before full list row must not steal anchor from attribute-rich row.
+    rows = [
+        RawMed("Lasix", status="held"),
+        RawMed("Lasix", "40 mg", "", "Tablet", "PO", "DAILY"),
+    ]
+    mentions, _ = ground(t, [(c1, rows)])
+    assert mentions[0].attributes["Strength"][0].text == "40 mg"
+    # Truncated earlier chunk row loses priority to richer chunk row for the same item.
+    c_half = chunk_text(t, 4000, 300)[0]
+    rows2 = [
+        RawMed("Lasix", "", "", "Tablet"),
+        RawMed("Lasix", "40 mg", "", "Tablet", "PO", "DAILY"),
+    ]
+    mentions2, _ = ground(t, [(c_half, rows2)])
+    assert mentions2[0].attributes["Strength"][0].text == "40 mg"
+    assert mentions2[0].attributes["Frequency"][0].text == "DAILY"

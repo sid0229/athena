@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from dataclasses import dataclass, field
 
 from rapidfuzz import fuzz
@@ -97,6 +98,10 @@ def _overlaps(a: tuple[int, int], b: tuple[int, int]) -> bool:
     return a[0] < b[1] and b[0] < a[1]
 
 
+def _norm_ws(s: str) -> str:
+    return " ".join(s.strip(" .,;:-").lower().split())
+
+
 def ground(
     text: str,
     chunk_rows: list[tuple[Chunk, list[RawMed]]],
@@ -119,15 +124,15 @@ def ground(
             stats.rows += 1
             row, moved = repair(row)
             stats.values_moved += moved
-            name = row.drug.strip(" .,;:-")
-            if len(name) < 2 or name.lower() in NOT_DRUGS:
+            name = _norm_ws(row.drug)
+            if len(name) < 2 or name in NOT_DRUGS:
                 stats.drugs_not_found += 1
                 continue
             if not _find_all(text, name, chunk.start, chunk.end):
                 stats.drugs_not_found += 1
                 continue
             grounded_rows.append((chunk, row))
-            names.add(name.lower())
+            names.add(name)
 
     # 2. Every occurrence of every grounded name; longest match wins on overlap.
     occ: list[tuple[int, int]] = []
@@ -139,25 +144,29 @@ def ground(
             occ.append((s, e))
         if not propagate:
             # keep only occurrences inside chunks where the LLM actually listed it
-            chunks = [c for c, r in grounded_rows if r.drug.strip(" .,;:-").lower() == name]
+            chunks = [c for c, r in grounded_rows if _norm_ws(r.drug) == name]
             occ = [o for o in occ
-                   if text[o[0]:o[1]].lower() != name or any(c.start <= o[0] < c.end for c in chunks)]
+                   if _norm_ws(text[o[0]:o[1]]) != name or any(c.start <= o[0] < c.end for c in chunks)]
     occ.sort()
     mentions = {o: Mention(Span(o[0], o[1], text[o[0]:o[1]]), sources={"propagated"}) for o in occ}
     starts = [o[0] for o in occ]
 
     def window(o: tuple[int, int]) -> tuple[int, int]:
-        i = starts.index(o[0])
+        i = bisect_left(starts, o[0])
         lo = max(o[0] - WINDOW_BEFORE, occ[i - 1][1] if i > 0 else 0)
+        prev_b = [m.end() for m in _ITEM_BOUNDARY.finditer(text, lo, o[0])]
+        if prev_b:
+            lo = max(lo, prev_b[-1])
         hi = min(o[1] + WINDOW_AFTER, occ[i + 1][0] if i + 1 < len(occ) else len(text))
         m = _ITEM_BOUNDARY.search(text, o[1], hi)
         return lo, (m.start() if m else hi)
 
-    # 3. Attach attributes of each LLM row to its best occurrence.
+    # 3. Attach attributes of each LLM row to its best occurrence (attribute-rich rows anchor first).
     taken: list[tuple[int, int]] = list(occ)
-    for chunk, row in grounded_rows:
-        name = row.drug.strip(" .,;:-").lower()
-        cands = [o for o in occ if text[o[0]:o[1]].lower() == name and chunk.start <= o[0] < chunk.end]
+    ordered_rows = sorted(grounded_rows, key=lambda cr: (-len(cr[1].attributes()), cr[0].start))
+    for chunk, row in ordered_rows:
+        name = _norm_ws(row.drug)
+        cands = [o for o in occ if _norm_ws(text[o[0]:o[1]]) == name and chunk.start <= o[0] < chunk.end]
         if not cands:
             continue
         attrs = row.attributes()
@@ -172,7 +181,9 @@ def ground(
         m.sources.add("llm")
         m.sources.discard("propagated")
         if m.llm_row is not None:
-            continue  # occurrence already anchored by another row
+            if not m.status and row.status:
+                m.status = row.status.lower()
+            continue  # occurrence already anchored by a richer/earlier row
         m.llm_row = row
         m.status = row.status.lower()
         lo, hi = window(best)

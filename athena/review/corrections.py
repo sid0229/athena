@@ -65,7 +65,7 @@ class CorrectionsDB:
                 con.execute("ALTER TABLE corrections ADD COLUMN note_text TEXT")
 
     def _con(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.path)
+        return sqlite3.connect(self.path, timeout=10.0)
 
     def record(self, *, note_hash: str, original_extraction: list[dict] | str,
                corrected_list: list[dict] | str, reviewer: str,
@@ -75,8 +75,20 @@ class CorrectionsDB:
         if not note_hash.strip():
             raise ValueError("note_hash is required")
 
-        orig_json = original_extraction if isinstance(original_extraction, str) else json.dumps(original_extraction, ensure_ascii=False)
-        corr_json = corrected_list if isinstance(corrected_list, str) else json.dumps(corrected_list, ensure_ascii=False)
+        if isinstance(original_extraction, str):
+            orig_parsed = json.loads(original_extraction)
+            orig_json = original_extraction
+        else:
+            orig_parsed = original_extraction
+            orig_json = json.dumps(orig_parsed, ensure_ascii=False)
+        if isinstance(corrected_list, str):
+            corr_parsed = json.loads(corrected_list)
+            corr_json = corrected_list
+        else:
+            corr_parsed = corrected_list
+            corr_json = json.dumps(corr_parsed, ensure_ascii=False)
+        if not isinstance(orig_parsed, list) or not isinstance(corr_parsed, list):
+            raise ValueError("original_extraction and corrected_list must be JSON arrays")
 
         ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with closing(self._con()) as con, con:
@@ -87,8 +99,6 @@ class CorrectionsDB:
             )
             cid = cur.lastrowid
 
-        orig_parsed = json.loads(orig_json) if isinstance(orig_json, str) else original_extraction
-        corr_parsed = json.loads(corr_json) if isinstance(corr_json, str) else corrected_list
         return CorrectionEntry(
             id=cid,
             ts=ts,
@@ -126,6 +136,13 @@ class CorrectionsDB:
     def latest(self, note_hash: str) -> CorrectionEntry | None:
         ents = self.entries(note_hash)
         return ents[-1] if ents else None
+
+    def latest_per_note(self) -> list[CorrectionEntry]:
+        """Most recent correction entry per note_hash, preserving chronological order."""
+        by_hash: dict[str, CorrectionEntry] = {}
+        for e in self.entries():
+            by_hash[e.note_hash] = e
+        return list(by_hash.values())
 
     def count(self) -> int:
         with closing(self._con()) as con:

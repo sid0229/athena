@@ -22,6 +22,7 @@ from __future__ import annotations
 import itertools
 import json
 import sqlite3
+import urllib.parse
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import lru_cache
@@ -120,7 +121,7 @@ class InteractionKB:
         path = path or data_path("kb_db")
         if not path.exists():
             raise FileNotFoundError(f"{path} missing — run `python scripts/build_kb.py`")
-        self.con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
+        self.con = sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro", uri=True, check_same_thread=False)
         self.concepts = {
             cid: Concept(cid, name, bool(db), bool(dd), home or "")
             for cid, name, db, dd, home in self.con.execute(
@@ -131,6 +132,7 @@ class InteractionKB:
             t: (s, n, pm) for t, s, n, pm in self.con.execute(
                 "SELECT template, derived_severity, n_overlap_graded, pct_major FROM template_severity")
         }
+        self.ddinter_files = dict(self.con.execute("SELECT key, value FROM meta")).get("ddinter_files", "")
 
         self.by_concept_name = {c.name: c for c in self.concepts.values()}
 
@@ -175,10 +177,10 @@ class InteractionChecker:
             for d in norm.drugs:
                 entries.append((i, self.kb.route_variant(self.kb.concept_for(d), med.route)))
 
-        # Duplicate therapy: same concept from two different medications.
+        # Duplicate therapy: same active concept (including systemic vs local forms) across medications.
         by_concept: dict[str, list[int]] = {}
         for i, c in entries:
-            by_concept.setdefault(c.concept_id, []).append(i)
+            by_concept.setdefault(self._systemic(c).concept_id, []).append(i)
         for cid, idxs in by_concept.items():
             if len(set(idxs)) > 1:
                 report.duplicates.append(Duplicate(
@@ -204,6 +206,9 @@ class InteractionChecker:
                 if (s1, s2) != (c1, c2) and s1.concept_id != s2.concept_id:
                     if s1.concept_id > s2.concept_id:
                         s1, s2, ma, mb = s2, s1, mb, ma
+                    if (s1.concept_id, s2.concept_id) in seen:
+                        continue
+                    seen.add((s1.concept_id, s2.concept_id))
                     res = self._check_pair(s1, s2, ma, mb)
             report.pairs.append(res)
         return report
@@ -218,9 +223,10 @@ class InteractionChecker:
         if rule is None:
             return res
         if res.status is PairStatus.INTERACTION:
-            raised = res.severity != "Major"
-            return replace(res, severity="Major", rule=rule,
-                           severity_basis="rule" if raised else res.severity_basis)
+            # Override basis to "rule" whenever severity was raised OR came from a derived template
+            # (so derived_severity_factor cannot downgrade a high-alert rule below Critical).
+            basis = "rule" if (res.severity != "Major" or res.severity_basis == "derived") else res.severity_basis
+            return replace(res, severity="Major", rule=rule, severity_basis=basis)
         # No database record, but a reviewed high-alert rule applies.
         return replace(res, status=PairStatus.INTERACTION, severity="Major", severity_basis="rule",
                        sources=("rule",), rule=rule)
@@ -228,9 +234,10 @@ class InteractionChecker:
     def _lookup_pair(self, a: Concept, b: Concept, med_a: Medication, med_b: Medication) -> PairResult:
         rows = self.kb.lookup(a.concept_id, b.concept_id)
         common = a.sources & b.sources
-        if "ddinter" in common and not (a.ddinter_home or b.ddinter_home):
-            # The public DDInter download has 8 of 14 ATC files; a pair whose drugs both belong to
-            # a missing class is in none of them, so DDInter's silence says nothing about it.
+        all_ddinter = len(self.kb.ddinter_files) >= 14
+        if "ddinter" in common and not all_ddinter and not (a.ddinter_home or b.ddinter_home):
+            # When only a subset of the 14 DDInter ATC files is built, a pair whose drugs both lack
+            # a home class file may be absent due to missing ATC files rather than no interaction.
             common = common - {"ddinter"}
         checked = tuple(sorted(common))
         if not rows:

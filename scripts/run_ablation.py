@@ -201,6 +201,7 @@ def main():
         normalizer=DrugNormalizer(cfg={"normalize": cfg["normalize"], "ablation": {}}),
         cfg={"ablation": {}},
     )
+    orig_config_text = CONFIG_PATH.read_text()
     try:
         for name, switches in ABLATION_RUNS:
             print(f"\n{'='*60}\nRUNNING ABLATION: {name}\nSwitches: {switches}\n{'='*60}")
@@ -230,8 +231,9 @@ def main():
             update_ablation_md(results)
 
     finally:
-        # Always restore baseline config
-        set_ablation_config({})
+        # Always restore exact original config file (preserving comments/formatting).
+        CONFIG_PATH.write_text(orig_config_text)
+        load_config.cache_clear()
         print("[ablation] Restored baseline config (all enabled).")
 
 

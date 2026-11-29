@@ -16,6 +16,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import ollama
 
@@ -94,26 +95,33 @@ class OllamaExtractor:
         self.use_corrections = ext_cfg.get("use_corrections", False) if use_corrections is None else use_corrections
         self.retriever = None
         self.correction_bank_version = "v0_none"
+        model_slug = re.sub(r"[^A-Za-z0-9._-]+", "_", self.model)
         if self.use_corrections:
             from athena.extraction.corrections_fewshot import CorrectionRetriever
             self.retriever = retriever or CorrectionRetriever()
             self.correction_bank_version = self.retriever.version
-            cache_subdir = f"{self.model.replace(':', '_')}_{PROMPT_VERSION}_corr_{self.correction_bank_version}"
+            cache_subdir = f"{model_slug}_{PROMPT_VERSION}_corr_{self.correction_bank_version}"
         else:
-            cache_subdir = f"{self.model.replace(':', '_')}_{PROMPT_VERSION}"
+            cache_subdir = f"{model_slug}_{PROMPT_VERSION}"
 
         self.cache_dir = data_path("processed") / "llm_cache" / cache_subdir
         self.stats = {"calls": 0, "cache_hits": 0, "parse_failures": 0, "seconds": 0.0, "gen_tokens": 0}
 
     def _cache_signature(self) -> dict:
         """What the cached outputs depend on besides (model, prompt version, chunk text)."""
-        sig = {
+        opts = {k: self.options[k] for k in ("temperature", "num_ctx", "num_predict")}
+        if self.options["temperature"] > 0 or self.options["seed"] != 42:
+            opts["seed"] = self.options["seed"]
+        sig: dict[str, Any] = {
             "prompt_sha256": hashlib.sha256(self.system.encode()).hexdigest(),
-            "options": {k: self.options[k] for k in ("temperature", "num_ctx", "num_predict")},
+            "options": opts,
         }
         if self.use_corrections:
             sig["use_corrections"] = True
             sig["correction_bank_version"] = self.correction_bank_version
+            if self.retriever is not None and (self.retriever.k != 2 or self.retriever.method != "tfidf"):
+                sig["retrieval_k"] = self.retriever.k
+                sig["retrieval_method"] = self.retriever.method
         return sig
 
     def check_cache(self) -> None:
@@ -149,9 +157,9 @@ class OllamaExtractor:
             rows = json.loads(path.read_text())
         else:
             rows = self._call(text)
-            if self.use_cache:
+            if self.use_cache and rows is not None:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(json.dumps(rows if rows is not None else []))
+                path.write_text(json.dumps(rows))
             rows = rows or []
         meds = []
         for row in rows:
@@ -163,7 +171,7 @@ class OllamaExtractor:
     def _call(self, text: str) -> list[list[str]] | None:
         messages = [{"role": "system", "content": self.system}]
         if self.use_corrections and self.retriever:
-            examples = self.retriever.retrieve(text, k=2)
+            examples = self.retriever.retrieve(text, k=self.retriever.k)
             for ex_text, rows in examples:
                 messages.append({"role": "user", "content": ex_text})
                 messages.append({"role": "assistant", "content": json.dumps({"meds": rows})})

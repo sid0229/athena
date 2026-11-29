@@ -52,7 +52,31 @@ THERAPY_WORDS = {
 _LAB_HEADER = re.compile(
     r"^\s*(pertinent results|laboratory data|labs?|admission labs|discharge labs|lab results|"
     r"studies|imaging|micro(biology)?)\s*:", re.I | re.M)
-_ANY_HEADER = re.compile(r"^\s*[A-Z][A-Za-z /&-]{2,40}:\s*$|^\s*[A-Z][A-Za-z /&-]{2,40}:\s", re.M)
+_NON_LAB_HEADER = re.compile(
+    r"^\s*(?:"
+    r"(?:medications?(?:\s+on\s+(?:admission|discharge))?|(?:admission|discharge|home|outpatient)\s+med(?:ication)?s?|"
+    r"allerg(?:y|ies)(?:\s+and\s+intolerances)?|immunizations?|brief hospital course|hospital course|"
+    r"history of present illness|past medical history|social history|family history|"
+    r"physical exam(?:ination)?|assessment(?:\s+and\s+plan)?|discharge\s+(?:diagnosis|condition|disposition|instructions?)|"
+    r"followup(?:\s+instructions?)?|med(?:ication)?s?\s+reconciliation|plan|chief complaint)\b[^:\n]{0,30}:?|"
+    r"(?!CBC|BMP|CMP|LFTs?|ABG|UA|CSF|EKG|ECG|CXR|CT|MRI|PT|PTT|INR|WBC|HGB|HCT|PLT)"
+    r"[A-Z][A-Za-z /&-]{2,40}:"
+    r")\s*(?=$|\S)",
+    re.I | re.M,
+)
+# Standalone colon header "Heading:\s*$" or known non-lab section title (with or without colon).
+_ANY_HEADER = re.compile(
+    r"^\s*(?:"
+    r"(?:medications?(?:\s+on\s+(?:admission|discharge))?|(?:admission|discharge|home|outpatient)\s+med(?:ication)?s?|"
+    r"allerg(?:y|ies)(?:\s+and\s+intolerances)?|immunizations?|brief hospital course|hospital course|"
+    r"history of present illness|past medical history|social history|family history|"
+    r"physical exam(?:ination)?|assessment(?:\s+and\s+plan)?|discharge\s+(?:diagnosis|condition|disposition|instructions?)|"
+    r"followup(?:\s+instructions?)?|med(?:ication)?s?\s+reconciliation)\b[^:\n]{0,30}:?\s*$|"
+    r"(?!CBC:|BMP:|CMP:|LFTs?:|ABG:|UA:|CSF:|EKG:|ECG:|CXR:|CT:|MRI:|PT:|PTT:|INR:|WBC:|HGB:|HCT:|PLT:)"
+    r"[A-Z][A-Za-z /&-]{2,40}:\s*$"
+    r")",
+    re.I | re.M,
+)
 
 
 def lab_sections(text: str) -> list[tuple[int, int]]:
@@ -64,6 +88,17 @@ def lab_sections(text: str) -> list[tuple[int, int]]:
             if not _LAB_HEADER.match(text, h.start()):
                 nxt = h.start()
                 break
+        if nxt is None:
+            for h in _NON_LAB_HEADER.finditer(text, m.end()):
+                # Only treat inline colon headers (Header: value) as section end when they look like a clinical section title.
+                line = text[h.start():text.find("\n", h.start()) if "\n" in text[h.start():] else len(text)]
+                if line.rstrip().endswith(":") or re.match(
+                    r"^\s*(?:medications?|admission|discharge|allerg|brief hospital|hospital course|assessment|plan\b)",
+                    line, re.I
+                ):
+                    if not _LAB_HEADER.match(text, h.start()):
+                        nxt = h.start()
+                        break
         out.append((m.start(), nxt or len(text)))
     return out
 
@@ -81,9 +116,10 @@ def detection_vocabulary() -> frozenset[str]:
     vocab = set(lex["canonical"])
     vocab |= {s for s, src in lex["source"].items() if src == "rxnorm"}
     rrf = data_path("raw") / "rxnorm" / "rrf" / "RXNCONSO.RRF"
-    con = pd.read_csv(rrf, sep="|", header=None, dtype=str, usecols=[11, 12, 14], names=["sab", "tty", "str"])
-    con = con[(con["sab"] == "RXNORM") & con["tty"].isin(["IN", "BN", "PIN"])]
-    vocab |= set(con["str"].map(norm))
+    if rrf.exists():
+        con = pd.read_csv(rrf, sep="|", header=None, dtype=str, usecols=[11, 12, 14], names=["sab", "tty", "str"])
+        con = con[(con["sab"] == "RXNORM") & con["tty"].isin(["IN", "BN", "PIN"])]
+        vocab |= set(con["str"].map(norm))
     vocab |= set(ABBREVIATIONS) | DRUG_CLASSES | THERAPY_WORDS | EXTRA_DRUG_WORDS
     vocab = {v for v in vocab if len(v) >= 3 and not v.isdigit()}
     return frozenset(vocab - AMBIGUOUS_WORDS - DETECTION_STOPWORDS)
@@ -109,6 +145,11 @@ def dictionary_spans(text: str, skip: list[tuple[int, int]] | None = None) -> li
             if key in vocab:
                 hit = (seg[0][0], seg[-1][1], n)
                 break
+            if n == 2 and text[seg[0][1]:seg[1][0]] == "/":
+                slash_key = f"{seg[0][2]}/{seg[1][2]}"
+                if slash_key in vocab:
+                    hit = (seg[0][0], seg[-1][1], n)
+                    break
         if hit and not (skip and in_ranges(hit[0], skip)):
             out.append(Span(hit[0], hit[1], text[hit[0]:hit[1]]))
             i += hit[2]

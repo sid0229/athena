@@ -2,8 +2,8 @@ import { ChartColumn, Info } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api } from '../api'
 import type { Analysis, Decision, Meta, Tier } from '../types'
-import { disp } from '../lib'
-import { Card, Empty, PageHeader, Spinner, cx } from '../components/ui'
+import { cx, disp } from '../lib'
+import { Card, Empty, PageHeader, Spinner } from '../components/ui'
 
 // Colours come from the design tokens, so light and dark mode both follow the theme.
 const C = {
@@ -19,8 +19,14 @@ type Tip = { x: number; y: number; body: ReactNode } | null
 function useTip() {
   const [tip, setTip] = useState<Tip>(null)
   const on = (body: ReactNode) => ({
+    tabIndex: 0,
     onMouseMove: (e: React.MouseEvent) => setTip({ x: e.clientX, y: e.clientY, body }),
     onMouseLeave: () => setTip(null),
+    onFocus: (e: React.FocusEvent<Element>) => {
+      const r = e.currentTarget.getBoundingClientRect()
+      setTip({ x: r.left + r.width / 2, y: r.bottom, body })
+    },
+    onBlur: () => setTip(null),
   })
   const el = tip && (
     <div role="tooltip" style={{ left: tip.x + 14, top: tip.y + 14 }}
@@ -92,7 +98,13 @@ const Legend = ({ items }: { items: [string, string][] }) => (
   </div>
 )
 
-type On = (body: ReactNode) => { onMouseMove: (e: React.MouseEvent) => void; onMouseLeave: () => void }
+type On = (body: ReactNode) => {
+  tabIndex: number
+  onMouseMove: (e: React.MouseEvent) => void
+  onMouseLeave: () => void
+  onFocus: (e: React.FocusEvent<Element>) => void
+  onBlur: () => void
+}
 
 // ---------------------------------------------------------------- current case
 
@@ -235,6 +247,9 @@ function StackBar({ parts, label, on }: { parts: [string, number, string][]; lab
 // ---------------------------------------------------------------- review activity
 
 function ReviewCharts({ entries, meta, on }: { entries: Decision[]; meta: Meta; on: On }) {
+  const [today] = useState(() => {
+    const d = new Date(); d.setHours(0, 0, 0, 0); return d
+  })
   const latest = useMemo(() => {   // entries arrive newest first: keep the first decision per finding
     const seen = new Set<string>()
     return entries.filter(e => e.action === 'confirm' || e.action === 'override').filter(e => {
@@ -243,16 +258,28 @@ function ReviewCharts({ entries, meta, on }: { entries: Decision[]; meta: Meta; 
       seen.add(k); return true
     })
   }, [entries])
-  if (!latest.length) return (
+  const nCorrections = entries.filter(e => e.action === 'correct').length
+  const days = useMemo(() => Array.from({ length: 14 }, (_, i) => {   // reviewer's local days, oldest first
+    const d = new Date(today); d.setDate(d.getDate() - (13 - i)); return d
+  }), [today])
+
+  if (!latest.length && nCorrections === 0) return (
     <Empty icon={<ChartColumn size={24} strokeWidth={1.5} />} title="No decisions recorded yet">
       Confirm or override findings in Med Review or Med Diff and they will be summarised here.
     </Empty>
+  )
+  if (!latest.length) return (
+    <div className="flex flex-col gap-4">
+      <Stat label="Medication list corrections" value={nCorrections} note="recorded in the audit log (no finding confirm/override decisions yet)" />
+      <Empty icon={<ChartColumn size={24} strokeWidth={1.5} />} title="No finding decisions recorded yet">
+        Confirm or override findings in Med Review or Med Diff to populate tier and override charts.
+      </Empty>
+    </div>
   )
   const confirmed = latest.filter(e => e.action === 'confirm').length
   const overridden = latest.length - confirmed
   const cases = new Set(latest.map(e => e.case_id)).size
   const reviewers = new Set(latest.map(e => e.reviewer)).size
-  const nCorrections = entries.filter(e => e.action === 'correct').length
 
   const byTier = TIERS.map(t => {
     const rows = latest.filter(e => e.tier === t)
@@ -265,9 +292,6 @@ function ReviewCharts({ entries, meta, on }: { entries: Decision[]; meta: Meta; 
   }, {})).sort((x, y) => y[1] - x[1])
   const reasonMax = Math.max(1, ...reasons.map(r => r[1]))
 
-  const days = Array.from({ length: 14 }, (_, i) => {   // reviewer's local days, oldest first
-    const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (13 - i)); return d
-  })
   const perDay = days.map(d => latest.filter(e => new Date(e.ts).toDateString() === d.toDateString()).length)
   const dayMax = Math.max(1, ...perDay)
 

@@ -19,7 +19,7 @@ _NUM_WORDS = r"(?:one|two|three|four|five|six|half|1/2|\d+(?:[.-]\d+)?)"
 
 PATTERNS: dict[str, re.Pattern] = {
     "strength": re.compile(
-        r"^\s*\d[\d.,/\s-]*\s*(?:mg|mcg|g|gm|grams?|units?|u|meq|mmol|ml|%|mg/ml|mcg/hr|mg/kg|iu)\b", re.I),
+        r"^\s*\d[\d.,/\s-]*\s*(?:(?:mg|mcg|g|gm|grams?|units?|u|meq|mmol|ml|mg/ml|mcg/hr|mg/kg|iu)\b|%)", re.I),
     "dosage": re.compile(rf"^\s*{_NUM_WORDS}(?:\s*\(\d+(?:[.-]\d+)?\))?\s*(?:tabs?|tablets?|caps?|capsules?|puffs?|drops?|units?)?\s*$", re.I),
     "form": re.compile(
         r"^\s*(?:tab(?:let)?s?|cap(?:sule)?s?|solution|suspension|syrup|patch|cream|ointment|gel|"
@@ -47,17 +47,25 @@ def repair(row: RawMed) -> tuple[RawMed, int]:
     """Return (repaired row, number of values moved)."""
     values = {f: getattr(row, f) for f in FIELDS}
     out = {f: "" for f in FIELDS}
-    leftovers = []
+    detected = {f: detect(v) for f, v in values.items() if v}
+    leftovers: list[tuple[str, str]] = []
     moved = 0
+    # Pass 1: reserve slots whose value already matches that slot so shifted values cannot displace them.
     for f, v in values.items():
-        if not v:
+        if v and detected.get(f) == f:
+            out[f] = v
+    # Pass 2: move mis-assigned values into empty target slots; drop duplicate leaks into wrong slots.
+    for f, v in values.items():
+        if not v or detected.get(f) == f:
             continue
-        kind = detect(v)
-        if kind and kind != f and not out[kind]:
-            out[kind] = v
-            moved += 1
+        kind = detected.get(f)
+        if kind:
+            if not out[kind]:
+                out[kind] = v
+                moved += 1
         else:
             leftovers.append((f, v))
+    # Pass 3: restore only ambiguous/unclassified values into their original slot if open.
     for f, v in leftovers:
         if not out[f]:
             out[f] = v

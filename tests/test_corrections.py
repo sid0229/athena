@@ -100,13 +100,17 @@ def test_audit_chain_verifies_after_correction(tmp_path):
     assert entries[1].prev_hash == entries[0].row_hash
 
 
-def test_server_correct_endpoint(tmp_path):
-    os.environ["ATHENA_AUDIT_DB"] = str(tmp_path / "audit.db")
-    os.environ["ATHENA_CORRECTIONS_DB"] = str(tmp_path / "corrections.db")
+def test_server_correct_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_AUDIT_DB", str(tmp_path / "audit.db"))
+    monkeypatch.setenv("ATHENA_CORRECTIONS_DB", str(tmp_path / "corrections.db"))
     sys.path.insert(0, str(ROOT / "app"))
     import importlib
     server = importlib.import_module("server")
     importlib.reload(server)
+    server.audit.cache_clear()
+    server.corrections.cache_clear()
+    server._cache.clear()
+    server._reports.clear()
     client = TestClient(server.app)
 
     # Analyze note first

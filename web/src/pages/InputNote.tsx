@@ -1,9 +1,9 @@
 import { Activity, ArrowRight, ChevronsUpDown, Clipboard, Upload, User } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Meta } from '../types'
-import { sha256, shortHash } from '../lib'
+import { ICON, cx, sha256, shortHash } from '../lib'
 import { api } from '../api'
-import { Button, Card, ICON, PageHeader, Spinner, Tabs, cx } from '../components/ui'
+import { Button, Card, PageHeader, Spinner, Tabs } from '../components/ui'
 
 type Src = 'demo' | 'paste' | 'upload'
 
@@ -15,8 +15,8 @@ export function InputNote({ meta, mode, busy, error, onAnalyze }: {
   const [demo, setDemo] = useState(meta.demos[0]?.id ?? '')
   const [pasted, setPasted] = useState('')
   const [upload, setUpload] = useState<{ name: string; text: string } | null>(null)
-  const [hash, setHash] = useState('')
-  const [elapsed, setElapsed] = useState(0)
+  const [hashEntry, setHashEntry] = useState<{ text: string; hash: string }>({ text: '', hash: '' })
+  const [timer, setTimer] = useState<{ start: number; now: number } | null>(null)
   const [reading, setReading] = useState(false)
   const [fileError, setFileError] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -24,8 +24,9 @@ export function InputNote({ meta, mode, busy, error, onAnalyze }: {
   async function readFile(f: File) {
     setFileError(null)
     const ext = f.name.toLowerCase().split('.').pop()
-    if (ext === 'txt') { setUpload({ name: f.name, text: await f.text() }); return }
-    if (ext !== 'docx' && ext !== 'pdf') { setFileError('Unsupported file type: upload a .txt, .docx or .pdf file.'); return }
+    if (ext !== 'txt' && ext !== 'docx' && ext !== 'pdf') {
+      setFileError('Unsupported file type: upload a .txt, .docx or .pdf file.'); return
+    }
     setReading(true)
     try { setUpload(await api.extract(f)) } catch (e) { setFileError((e as Error).message) } finally { setReading(false) }
   }
@@ -35,11 +36,21 @@ export function InputNote({ meta, mode, busy, error, onAnalyze }: {
   const label = src === 'demo' ? d?.name ?? 'Demo patient' : src === 'paste' ? 'Pasted note' : upload?.name ?? 'Uploaded note'
   const source = { demo: 'Synthetic demo patient', paste: 'Pasted note', upload: 'Uploaded file' }[src]
   const stats = useMemo(() => text ? `${text.split('\n').length} lines · ${text.length.toLocaleString()} chars` : 'No note yet', [text])
+  const hash = text && hashEntry.text === text ? hashEntry.hash : ''
+  const elapsed = busy && timer ? Math.max(0, Math.round((timer.now - timer.start) / 1000)) : 0
 
-  useEffect(() => { let live = true; if (text) sha256(text).then(h => live && setHash(h)); else setHash(''); return () => { live = false } }, [text])
   useEffect(() => {
-    if (!busy) { setElapsed(0); return }
-    const t0 = Date.now(), id = setInterval(() => setElapsed(Math.round((Date.now() - t0) / 1000)), 1000)
+    if (!text) return
+    let live = true
+    sha256(text).then(h => { if (live) setHashEntry({ text, hash: h }) })
+    return () => { live = false }
+  }, [text])
+  useEffect(() => {
+    if (!busy) return
+    const id = setInterval(() => {
+      const now = Date.now()
+      setTimer(t => (t ? { ...t, now } : { start: now, now }))
+    }, 1000)
     return () => clearInterval(id)
   }, [busy])
 
@@ -116,7 +127,7 @@ export function InputNote({ meta, mode, busy, error, onAnalyze }: {
             <span className="text-faint">·</span><span className="text-faint">no network calls</span>
           </div>
           <Button kind="primary" className="h-11 px-5" disabled={!text.trim() || busy}
-            onClick={() => onAnalyze(text, label, source)}
+            onClick={() => { const now = Date.now(); setTimer({ start: now, now }); onAnalyze(text, label, source) }}
             icon={busy ? <Spinner /> : <Activity {...ICON} />}>
             {busy ? `Analyzing… ${elapsed}s` : <>Analyze Note <ArrowRight size={15} strokeWidth={1.75} /></>}
           </Button>

@@ -17,13 +17,28 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
+import threading
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from athena.config import data_path
+
+_LOCKS: dict[Path, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _path_lock(path: Path) -> threading.Lock:
+    key = path.resolve()
+    with _LOCKS_GUARD:
+        lock = _LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _LOCKS[key] = lock
+        return lock
 
 ACTIONS = ("confirm", "override", "correct")
 OVERRIDE_REASONS = {
@@ -91,13 +106,15 @@ class AuditLog:
         self.path = Path(path) if path else data_path("audit_db")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.anchor = self.path.with_name(self.path.name + ".head")
-        with closing(self._con()) as con, con:
-            con.executescript(SCHEMA)
-            row = con.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='audit'").fetchone()
-            if row and "'correct'" not in row[0]:
-                self._migrate_check_constraint(con)
-        if not self.anchor.exists():  # first use, or a log created before anchoring existed
-            self._write_anchor()
+        self._lock = _path_lock(self.path)
+        with self._lock:
+            with closing(self._con()) as con, con:
+                con.executescript(SCHEMA)
+                row = con.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='audit'").fetchone()
+                if row and "'correct'" not in row[0]:
+                    self._migrate_check_constraint(con)
+            if not self.anchor.exists() and self._state()[0] == 0:
+                self._write_anchor()
 
     def _migrate_check_constraint(self, con: sqlite3.Connection) -> None:
         con.execute("PRAGMA foreign_keys=OFF")
@@ -119,7 +136,7 @@ class AuditLog:
         con.execute("CREATE INDEX IF NOT EXISTS audit_case ON audit(case_id, finding_id);")
 
     def _con(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.path)
+        return sqlite3.connect(self.path, timeout=10.0)
 
     def _state(self) -> tuple[int, str]:
         with closing(self._con()) as con:
@@ -127,11 +144,35 @@ class AuditLog:
             head = con.execute("SELECT row_hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
         return n, head[0] if head else GENESIS
 
-    def _write_anchor(self) -> None:
-        n, head = self._state()
-        tmp = self.anchor.with_name(self.anchor.name + ".tmp")
-        tmp.write_text(json.dumps({"rows": n, "head": head}))
-        tmp.replace(self.anchor)
+    def _write_anchor(self, n: int | None = None, head: str | None = None) -> None:
+        if n is None or head is None:
+            n, head = self._state()
+        tmp = self.anchor.with_name(f"{self.anchor.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(json.dumps({"rows": n, "head": head}))
+            tmp.replace(self.anchor)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    @staticmethod
+    def _verify_entries(entries: list[AuditEntry], anchor: Path) -> tuple[bool, int | None]:
+        prev, last_ts = GENESIS, ""
+        for e in entries:
+            fields = {k: getattr(e, k) for k in FIELDS}
+            if e.prev_hash != prev or e.row_hash != _row_hash(prev, fields) or e.ts < last_ts:
+                return False, e.id
+            prev, last_ts = e.row_hash, e.ts
+        if anchor.exists():
+            try:
+                a = json.loads(anchor.read_text())
+            except (json.JSONDecodeError, OSError):
+                return False, (entries[-1].id + 1) if entries else 1
+            if not isinstance(a, dict) or a.get("rows") != len(entries) or a.get("head") != prev:
+                return False, (entries[-1].id + 1) if entries else 1
+        elif entries:
+            return False, entries[-1].id
+        return True, None
 
     def record(self, *, reviewer: str, case_id: str, report_hash: str, finding_id: str,
                finding_type: str, tier: str, title: str, action: str,
@@ -145,27 +186,34 @@ class AuditLog:
                 raise ValueError("an override needs a reason code")
             if reason_code == "other" and not (comment or "").strip():
                 raise ValueError("reason 'other' needs a comment")
-        fields = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "reviewer": reviewer.strip(), "case_id": case_id, "report_hash": report_hash,
-            "finding_id": finding_id, "finding_type": finding_type, "tier": tier, "title": title,
-            "action": action, "reason_code": reason_code if action == "override" else None,
-            "comment": (comment or "").strip() or None,
-        }
-        ok, bad = self.verify()
-        if not ok:
-            raise ValueError(f"audit log failed verification at row {bad}; not appending to a broken chain")
-        with closing(self._con()) as con, con:
-            con.execute("BEGIN IMMEDIATE")
-            prev = con.execute("SELECT row_hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
-            prev_hash = prev[0] if prev else GENESIS
-            row_hash = _row_hash(prev_hash, fields)
-            cur = con.execute(
-                f"INSERT INTO audit ({', '.join(FIELDS)}, prev_hash, row_hash) "
-                f"VALUES ({', '.join('?' * (len(FIELDS) + 2))})",
-                [fields[k] for k in FIELDS] + [prev_hash, row_hash])
-            rid = cur.lastrowid
-        self._write_anchor()
+        with self._lock:
+            with closing(self._con()) as con:
+                con.execute("BEGIN IMMEDIATE")
+                rows = [AuditEntry(*r) for r in con.execute("SELECT * FROM audit ORDER BY id")]
+                ok, bad = self._verify_entries(rows, self.anchor)
+                if not ok:
+                    con.rollback()
+                    raise ValueError(f"audit log failed verification at row {bad}; not appending to a broken chain")
+                ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                if rows and ts < rows[-1].ts:
+                    ts = rows[-1].ts
+                fields = {
+                    "ts": ts,
+                    "reviewer": reviewer.strip(), "case_id": case_id, "report_hash": report_hash,
+                    "finding_id": finding_id, "finding_type": finding_type, "tier": tier, "title": title,
+                    "action": action, "reason_code": reason_code if action == "override" else None,
+                    "comment": (comment or "").strip() or None,
+                }
+                prev_hash = rows[-1].row_hash if rows else GENESIS
+                row_hash = _row_hash(prev_hash, fields)
+                cur = con.execute(
+                    f"INSERT INTO audit ({', '.join(FIELDS)}, prev_hash, row_hash) "
+                    f"VALUES ({', '.join('?' * (len(FIELDS) + 2))})",
+                    [fields[k] for k in FIELDS] + [prev_hash, row_hash])
+                rid = cur.lastrowid
+                n_rows = len(rows) + 1
+                con.commit()
+            self._write_anchor(n_rows, row_hash)
         return AuditEntry(rid, **fields, prev_hash=prev_hash, row_hash=row_hash)
 
     def entries(self, case_id: str | None = None) -> list[AuditEntry]:
@@ -186,14 +234,5 @@ class AuditLog:
 
         Checks the hash chain, that timestamps never go backwards, and that the row count and
         head hash match the sidecar anchor (catches rows deleted from the end)."""
-        prev, last_ts, entries = GENESIS, "", self.entries()
-        for e in entries:
-            fields = {k: getattr(e, k) for k in FIELDS}
-            if e.prev_hash != prev or e.row_hash != _row_hash(prev, fields) or e.ts < last_ts:
-                return False, e.id
-            prev, last_ts = e.row_hash, e.ts
-        if self.anchor.exists():
-            a = json.loads(self.anchor.read_text())
-            if a.get("rows") != len(entries) or a.get("head") != prev:
-                return False, (entries[-1].id + 1) if entries else 1
-        return True, None
+        with self._lock:
+            return self._verify_entries(self.entries(), self.anchor)

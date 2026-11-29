@@ -17,7 +17,22 @@ def _nlp():
     return spacy.load(load_config()["extraction"]["scispacy_model"], disable=["parser", "lemmatizer"])
 
 
+_MAX_CHUNK = 90_000
+
+
 def chemical_spans(text: str) -> list[Span]:
     nlp = _nlp()
-    nlp.max_length = max(nlp.max_length, len(text) + 1)
-    return [Span(e.start_char, e.end_char, e.text) for e in nlp(text).ents if e.label_ == "CHEMICAL"]
+    if len(text) <= _MAX_CHUNK:
+        return [Span(e.start_char, e.end_char, e.text) for e in nlp(text).ents if e.label_ == "CHEMICAL"]
+    out: list[Span] = []
+    pos = 0
+    while pos < len(text):
+        end = min(pos + _MAX_CHUNK, len(text))
+        if end < len(text):
+            nl = text.rfind("\n", pos, end)
+            if nl > pos:
+                end = nl + 1
+        doc = nlp(text[pos:end])
+        out.extend(Span(pos + e.start_char, pos + e.end_char, e.text) for e in doc.ents if e.label_ == "CHEMICAL")
+        pos = end
+    return out

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { Analysis, Finding, Meta } from '../types'
 import { ACTIONABLE, DECIDABLE, RECON_TYPES, TRIAGE_TYPES, disp, findingSummary, findingTitle, fmtTs, shortHash } from '../lib'
 
@@ -6,10 +7,11 @@ export function CaseSummary({ a, meta, note, reviewer }: {
   a: Analysis; meta: Meta; reviewer: { name: string; role: string }
   note: { label: string; source: string; at: string }
 }) {
+  const [printedAt] = useState(() => new Date().toLocaleString())
   const r = a.report
   const byRisk = (x: Finding, y: Finding) => y.risk - x.risk
   const interactions = r.findings.filter(f => TRIAGE_TYPES.has(f.type) && ACTIONABLE(f)).sort(byRisk)
-  const recon = r.findings.filter(f => RECON_TYPES.has(f.type) && ACTIONABLE(f)).sort(byRisk)
+  const recon = r.findings.filter(f => RECON_TYPES.has(f.type)).sort(byRisk)
   const decidable = r.findings.filter(f => DECIDABLE(f) && ACTIONABLE(f))
   const pending = decidable.filter(f => !a.decisions[f.id])
   const overridden = decidable.filter(f => a.decisions[f.id]?.action === 'override').length
@@ -24,7 +26,7 @@ export function CaseSummary({ a, meta, note, reviewer }: {
           <p className="text-[10pt]">{note.source} · {note.label} · {a.case_id}</p>
         </div>
         <div className="text-right text-[9pt]">
-          <div>Printed {new Date().toLocaleString()}</div>
+          <div>Printed {printedAt}</div>
           <div>Analyzed {note.at}</div>
         </div>
       </header>
@@ -46,14 +48,14 @@ export function CaseSummary({ a, meta, note, reviewer }: {
         </p>
       )}
 
-      <Findings title="Interactions" items={interactions} a={a} reasons={meta.override_reasons} />
-      <Findings title="Reconciliation (admission → discharge)" items={recon} a={a} reasons={meta.override_reasons} />
+      <Findings title="Interactions" items={interactions} a={a} reasons={meta.override_reasons} emptyText="No critical or review findings." />
+      <Findings title="Reconciliation (admission → discharge)" items={recon} a={a} reasons={meta.override_reasons} emptyText="No reconciliation differences." />
 
       {unchecked.length > 0 && (
         <section className="mt-4 break-inside-avoid">
           <h2 className="border-b border-black text-[12pt] font-bold">Not fully checked</h2>
           {unchecked.map(f => (
-            <p key={f.id} className="mt-1 text-[10pt]"><b>{f.title}:</b> {f.explanation.slice(0, -1).join('; ')}</p>
+            <p key={f.id} className="mt-1 text-[10pt]"><b>{f.title}:</b> {f.explanation.join('; ')}</p>
           ))}
         </section>
       )}
@@ -104,10 +106,10 @@ const Box = ({ label, value }: { label: string; value: string }) => (
   <div className="border border-black px-2 py-1"><div className="text-[8pt] uppercase tracking-wide">{label}</div><div className="font-bold">{value}</div></div>
 )
 
-function Findings({ title, items, a, reasons }: { title: string; items: Finding[]; a: Analysis; reasons: Record<string, string> }) {
+function Findings({ title, items, a, reasons, emptyText }: { title: string; items: Finding[]; a: Analysis; reasons: Record<string, string>; emptyText: string }) {
   if (!items.length) return (
     <section className="mt-4"><h2 className="border-b border-black text-[12pt] font-bold">{title}</h2>
-      <p className="mt-1 text-[10pt]">No critical or review findings.</p></section>
+      <p className="mt-1 text-[10pt]">{emptyText}</p></section>
   )
   return (
     <section className="mt-4">

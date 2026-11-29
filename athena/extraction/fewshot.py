@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -66,24 +67,33 @@ class FewShotExtractor(OllamaExtractor):
         use_cache: bool = True,
         bank: list[tuple[str, list[list[str]]]] | None = None,
     ):
-        super().__init__(model=model, use_cache=use_cache)
+        super().__init__(model=model, use_cache=use_cache, use_corrections=False)
         self.k, self.lines_per_snippet = k, lines_per_snippet
-        self.cache_dir = self.cache_dir.parent / f"{self.model.replace(':', '_')}_{VERSION}"
+        model_slug = re.sub(r"[^A-Za-z0-9._-]+", "_", self.model)
+        self.cache_dir = self.cache_dir.parent / f"{model_slug}_{VERSION}"
         self.bank = build_snippet_bank(lines_per_snippet=lines_per_snippet) if bank is None else bank
         if not self.bank:
             raise ValueError(
                 "Few-shot example bank is empty. Cannot initialize FewShotExtractor without examples."
             )
+        self._bank_sha = hashlib.sha256(json.dumps(self.bank, sort_keys=True).encode()).hexdigest()[:12]
         min_df = 2 if len(self.bank) >= 5 else 1
-        self.vectorizer = TfidfVectorizer(ngram_range=(1, 2), min_df=min_df, sublinear_tf=True)
-        self.matrix = self.vectorizer.fit_transform([text for text, _ in self.bank])
+        try:
+            self.vectorizer = TfidfVectorizer(ngram_range=(1, 2), min_df=min_df, sublinear_tf=True)
+            self.matrix = self.vectorizer.fit_transform([text for text, _ in self.bank])
+        except ValueError:
+            self.vectorizer = TfidfVectorizer(ngram_range=(1, 2), min_df=1, sublinear_tf=True)
+            self.matrix = self.vectorizer.fit_transform([text for text, _ in self.bank])
 
     def _cache_signature(self) -> dict:
-        # outputs also depend on the number and size of the retrieved examples
-        return {**super()._cache_signature(), "k": self.k, "lines_per_snippet": self.lines_per_snippet}
+        # outputs also depend on the number, size, and contents of the retrieved examples
+        return {**super()._cache_signature(), "k": self.k, "lines_per_snippet": self.lines_per_snippet,
+                "bank_sha": self._bank_sha}
 
     def _cache_path(self, text: str) -> Path:
-        token = hashlib.sha256(f"{self.model}|{VERSION}|{text}".encode()).hexdigest()[:24]
+        token = hashlib.sha256(
+            f"{self.model}|{VERSION}|{self.k}|{self.lines_per_snippet}|{self._bank_sha}|{text}".encode()
+        ).hexdigest()[:24]
         return self.cache_dir / f"{token}.json"
 
     def retrieve_examples(self, text: str) -> list[tuple[str, list[list[str]]]]:

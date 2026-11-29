@@ -116,12 +116,41 @@ def test_cache_signature_includes_bank_version():
 
 def test_leakage_free_train_bank():
     # Only loads notes from train split
+    _need_n2c2 = pytest.importorskip("athena.config").data_path("n2c2")
+    if not _need_n2c2.exists():
+        pytest.skip("n2c2 not present")
     bank = build_train_corrections_bank(split="train", limit=3)
     assert len(bank) > 0
     for snippet, rows in bank:
         assert isinstance(snippet, str) and len(snippet) > 0
         assert isinstance(rows, list) and len(rows) > 0
         assert len(rows[0]) == 8
+
+
+def test_corrections_fewshot_and_cache_regressions(tmp_path):
+    # med_dict_to_row prefers verbatim raw & text_status over canonical name & norm status
+    row = med_dict_to_row({
+        "name": "acetylsalicylic acid", "raw": "Aspirin", "status": "mapped", "text_status": "held",
+        "attributes": {"Strength": "81 mg"},
+    })
+    assert row[0] == "Aspirin" and row[-1] == "held"
+
+    # CorrectionRetriever k=0 returns empty
+    ret = CorrectionRetriever(bank=[("metoprolol 25 mg", [["metoprolol", "25 mg", "", "", "", "", "", ""]])], k=2)
+    assert ret.retrieve("metoprolol", k=0) == []
+
+    # Invalid JSON rejected BEFORE inserting into CorrectionsDB
+    db = CorrectionsDB(tmp_path / "corr.db")
+    with pytest.raises(json.JSONDecodeError):
+        db.record(note_hash="nh1", original_extraction="{bad json", corrected_list=[], reviewer="Dr A")
+    assert db.count() == 0
+
+    # Parse failure returns [] but does NOT write [] to persistent cache
+    llm = OllamaExtractor(use_cache=True)
+    llm.cache_dir = tmp_path / "llm_cache"
+    llm._call = lambda _t: None
+    assert llm.extract_chunk("Warfarin 5 mg daily") == []
+    assert not llm._cache_path("Warfarin 5 mg daily").exists()
 
 
 def test_medication_extractor_wiring():

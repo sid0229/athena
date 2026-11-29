@@ -1,11 +1,8 @@
 import { ArrowLeftRight, ChartColumn, ChevronDown, FileText, Moon, PanelLeftClose, PanelLeftOpen, Pill, Settings, ShieldCheck, Sun, User } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Reviewer } from '../types'
-import { initials } from '../lib'
-import { Button, ICON, cx } from './ui'
-
-export type Page = 'input' | 'triage' | 'diff' | 'meds' | 'analytics' | 'audit'
-export const SIDEBAR_W = { open: 248, closed: 68 }
+import { ICON, MOD, ROLES, SIDEBAR_W, cx, initials, type Page } from '../lib'
+import { Button } from './ui'
 
 const NAV: { id: Page; label: string; icon: typeof FileText }[] = [
   { id: 'input', label: 'Med Input', icon: FileText },
@@ -15,8 +12,6 @@ const NAV: { id: Page; label: string; icon: typeof FileText }[] = [
   { id: 'analytics', label: 'Analytics', icon: ChartColumn },
   { id: 'audit', label: 'Audit & System', icon: Settings },
 ]
-export const ROLES = ['Clinical pharmacist', 'Clinical reviewer', 'Physician', 'Student reviewer']
-export const MOD = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'
 
 /** Label shown to the right of an icon when the sidebar is collapsed — on hover and on keyboard focus. */
 function Tip({ show, children }: { show: boolean; children: ReactNode }) {
@@ -97,17 +92,17 @@ export function Sidebar({ page, setPage, badges, version, reviewer, setReviewer,
 }
 
 function ReviewerMenu({ reviewer, setReviewer, collapsed }: { reviewer: Reviewer; setReviewer: (r: Reviewer) => void; collapsed: boolean }) {
-  const [open, setOpen] = useState(!reviewer.name)
+  const [open, setOpen] = useState(false)
   const [name, setName] = useState(reviewer.name)
   const [role, setRole] = useState(reviewer.role || ROLES[0])
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const close = (e: MouseEvent) => { if (open && reviewer.name && !ref.current?.contains(e.target as Node)) setOpen(false) }
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && reviewer.name) setOpen(false) }
+    const close = (e: MouseEvent) => { if (open && !ref.current?.contains(e.target as Node)) setOpen(false) }
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && open) setOpen(false) }
     document.addEventListener('mousedown', close)
     document.addEventListener('keydown', esc)
     return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc) }
-  }, [open, reviewer.name])
+  }, [open])
   const label = reviewer.name ? `${reviewer.name} · ${reviewer.role || 'Reviewer'}` : 'Set reviewer'
   return (
     <div ref={ref} className={cx('relative', !collapsed && 'w-full')}>
@@ -120,7 +115,10 @@ function ReviewerMenu({ reviewer, setReviewer, collapsed }: { reviewer: Reviewer
           : <User {...ICON} className="text-muted" aria-hidden />}
         {!collapsed && <>
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-base text-ink">{reviewer.name || 'Set reviewer'}</span>
+            <span className="flex items-center gap-1.5 truncate text-base text-ink">
+              {!reviewer.name && <span aria-hidden className="size-2 shrink-0 rounded-full bg-review" />}
+              <span className="truncate">{reviewer.name || 'Set reviewer'}</span>
+            </span>
             {reviewer.name && <span className="block truncate text-xs text-muted">{reviewer.role}</span>}
           </span>
           <ChevronDown size={16} strokeWidth={1.75} aria-hidden className={cx('text-muted transition-transform', open && 'rotate-180')} />

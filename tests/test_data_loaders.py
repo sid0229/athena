@@ -2,7 +2,13 @@
 
 import pytest
 
+from athena.config import data_path
 from athena.data import ddinter, drugbank, mimic, n2c2
+
+
+def _need(key: str) -> None:
+    if not data_path(key).exists():
+        pytest.skip(f"optional/DUA dataset not present: {data_path(key)}")
 
 
 # ---------- n2c2 ----------
@@ -30,6 +36,7 @@ def test_parse_ann_handles_discontiguous_and_newline_text():
     ],
 )
 def test_n2c2_split_counts(split, n_notes, n_drugs, n_entities, n_relations):
+    _need("n2c2")
     notes = n2c2.load_split(split)
     assert len(notes) == n_notes
     assert sum(len(n.drugs()) for n in notes) == n_drugs
@@ -39,6 +46,7 @@ def test_n2c2_split_counts(split, n_notes, n_drugs, n_entities, n_relations):
 
 def test_n2c2_single_span_offsets_match_text():
     """Offsets are authoritative: every contiguous entity's text equals the note slice."""
+    _need("n2c2")
     for split in n2c2.SPLIT_ARCHIVES:
         for note in n2c2.load_split(split):
             for e in note.entities.values():
@@ -51,6 +59,7 @@ def test_n2c2_relations_resolve_and_point_to_drugs():
     """Every relation targets a Drug. The source annotations contain 18 relations
     (all in train) whose label disagrees with the attribute's entity type, e.g.
     'ADE-Drug' pointing at a Reason entity; that known noise is pinned here."""
+    _need("n2c2")
     mislabelled = 0
     for split in n2c2.SPLIT_ARCHIVES:
         for note in n2c2.load_split(split):
@@ -61,6 +70,7 @@ def test_n2c2_relations_resolve_and_point_to_drugs():
 
 
 def test_n2c2_splits_are_disjoint():
+    _need("n2c2")
     ids = {s: {n.id for n in n2c2.load_split(s)} for s in n2c2.SPLIT_ARCHIVES}
     assert not ids["train"] & ids["test"]
     assert not ids["val"] & ids["test"]
@@ -70,6 +80,7 @@ def test_n2c2_splits_are_disjoint():
 # ---------- MIMIC-III demo ----------
 
 def test_mimic_prescriptions():
+    _need("mimic_demo")
     rx = mimic.load_prescriptions()
     assert len(rx) == 10398
     assert rx["hadm_id"].nunique() == 122
@@ -77,6 +88,7 @@ def test_mimic_prescriptions():
 
 
 def test_mimic_admission_med_lists():
+    _need("mimic_demo")
     lists = mimic.admission_med_lists()
     assert len(lists) == 122
     assert all(meds == sorted(set(meds)) for meds in lists.values())
@@ -85,6 +97,7 @@ def test_mimic_admission_med_lists():
 # ---------- DrugBank ----------
 
 def test_kaggle_ddi():
+    _need("drugbank_kaggle")
     df = drugbank.load_kaggle_ddi()
     assert len(df) == 191541
     assert df["template"].nunique() == 86
@@ -98,6 +111,7 @@ def test_template_prefers_longer_name():
 
 
 def test_benchmark_ddi():
+    _need("drugbank_benchmark")
     df = drugbank.load_benchmark_ddi()
     assert len(df) == 191808
     assert df["type"].nunique() == 86
@@ -107,6 +121,7 @@ def test_benchmark_ddi():
 # ---------- DDInter ----------
 
 def test_ddinter_dedup_and_levels():
+    _need("ddinter")
     df = ddinter.load_ddinter()
     assert len(df) == 234981
     assert (df["id_a"] < df["id_b"]).all()
@@ -116,6 +131,7 @@ def test_ddinter_dedup_and_levels():
 
 
 def _ddinter_pair(a: str, b: str):
+    _need("ddinter")
     df = ddinter.load_ddinter()
     m = ((df.drug_a == a) & (df.drug_b == b)) | ((df.drug_a == b) & (df.drug_b == a))
     return df[m]

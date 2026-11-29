@@ -1,8 +1,9 @@
 import { CircleCheck, Minus, Plus, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import type { Analysis, Finding, Meta, Tier } from '../types'
-import { ACTIONABLE, TRIAGE_TYPES, disp, findingSummary, findingTitle, minConfidence } from '../lib'
-import { Badge, Card, Empty, PageHeader, TierDot, cx, useDecision } from '../components/ui'
+import { ACTIONABLE, TRIAGE_TYPES, cx, disp, findingSummary, findingTitle, minConfidence } from '../lib'
+import { Badge, Card, Empty, PageHeader, TierDot } from '../components/ui'
+import { useDecision } from '../components/useDecision'
 
 type Filter = 'all' | Tier
 

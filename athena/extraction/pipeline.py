@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
+from typing import Any
 
 from athena.config import load_config
 from athena.extraction.align import WINDOW_AFTER, AlignStats, Mention, Span, ground
@@ -168,5 +169,7 @@ class MedicationExtractor:
                 if t not in m.attributes or t in rule_first:
                     m.attributes[t] = spans
                     m.sources.add("rules")
-            # LLM spans kept for rule-first types now occupy their positions.
-            taken += [(s.start, s.end) for t, spans in m.attributes.items() if t in rule_first for s in spans]
+            # Mark all kept/newly added rule-first attribute spans as occupied for subsequent mentions.
+            taken += [(s.start, s.end) for t, spans in m.attributes.items()
+                      if t in rule_first and t not in found for s in spans]
+            taken += [(s.start, s.end) for spans in found.values() for s in spans]

@@ -161,3 +161,51 @@ def test_status_cue_attaches_to_its_object_and_respects_negation():
     status = {m.name: m.status for m in r.medications}
     assert status["acetylsalicylic acid"] == "held"
     assert status["warfarin"] == "active" and status["lisinopril"] == "active"
+
+
+def test_sections_stop_at_allergies_and_allergy_scope_ends_at_next_header():
+    t = "Discharge Medications:\n1. warfarin 5 mg daily\n\nAllergies: penicillin\nPlan: continue lisinopril 10 mg daily\n"
+    secs = medication_sections(t)
+    assert len(secs) == 1 and "Allergies" not in t[secs[0].start:secs[0].end]
+
+    r = analyze("Allergies: penicillin\nPlan: continues lisinopril 10 mg daily.", MedicationExtractor("rules"))
+    st = {m.name: m.status for m in r.medications}
+    assert st.get("lisinopril") == "active"
+
+
+def test_stopped_clause_does_not_bleed_across_comma_to_active_drug():
+    r = analyze("Patient stopped metformin, continues lisinopril 10 mg daily.", MedicationExtractor("rules"))
+    st = {m.name: m.status for m in r.medications}
+    assert st["metformin"] == "stopped" and st["lisinopril"] == "active"
+
+
+def test_inline_hold_coordinated_hold_and_systemic_vs_local_separation():
+    t = (
+        "Discharge Medications:\n"
+        "1. timolol 10 mg PO daily\n"
+        "2. timolol 0.5% ophthalmic gtt daily\n"
+        "3. lisinopril 10 mg PO (HOLD)\n"
+        "4. losartan 50 mg PO (hold for SBP < 100)\n"
+        "Hold metformin and furosemide.\n"
+    )
+    r = analyze(t, MedicationExtractor("rules"))
+    tims = [m for m in r.medications if m.name == "timolol"]
+    assert len(tims) == 2
+    st = {m.name: m.status for m in r.medications}
+    assert st["lisinopril"] == "held" and st["losartan"] == "active"
+    assert st["metformin"] == "held" and st["furosemide"] == "held"
+
+
+def test_analyze_medications_renormalizes_renamed_drug_and_keeps_nondrug():
+    from athena.fusion.report import analyze_medications
+
+    meds = [
+        {"id": "M1", "name": "clarithromycin", "raw": "warfarin", "status": "active", "attributes": {}},
+        {"id": "M2", "name": "warfarin", "raw": "warfarin", "status": "active", "attributes": {}},
+        {"id": "M3", "name": "normal saline", "norm_status": "non_drug", "status": "active", "attributes": {}},
+    ]
+    rep = analyze_medications(meds)
+    assert "model_version" in rep.to_dict()["meta"]
+    assert any(f.type == "INTERACTION" and "clarithromycin" in f.title.lower() for f in rep.findings)
+    m3 = next(m for m in rep.medications if m.name == "normal saline")
+    assert m3.norm_status == "non_drug" and m3.status == "mentioned"

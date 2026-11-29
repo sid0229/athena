@@ -204,24 +204,29 @@ def main():
 
     update_model_comparison_md(list(records_map.values()))
 
-    for model in args.models:
-        print(f"\n{'='*60}\nRUNNING MODEL: {model}\n{'='*60}")
-        ensure_model_pulled(model)
-        set_config_model(model)
+    orig_config_text = CONFIG_PATH.read_text()
+    try:
+        for model in args.models:
+            print(f"\n{'='*60}\nRUNNING MODEL: {model}\n{'='*60}")
+            ensure_model_pulled(model)
+            set_config_model(model)
 
-        sec_per_note, peak_ram = 0.0, 0.0
-        if not args.skip_warm:
-            sec_per_note, peak_ram = warm_cache_with_telemetry(model, limit=args.limit)
+            sec_per_note, peak_ram = 0.0, 0.0
+            if not args.skip_warm:
+                sec_per_note, peak_ram = warm_cache_with_telemetry(model, limit=args.limit)
 
-        result_path = run_evaluation(model)
-        metrics = parse_result_json(result_path)
-        records_map[model] = {
-            "model": model,
-            "sec_per_note": sec_per_note,
-            "peak_ram": peak_ram,
-            **metrics,
-        }
-        update_model_comparison_md(list(records_map.values()))
+            result_path = run_evaluation(model)
+            metrics = parse_result_json(result_path)
+            records_map[model] = {
+                "model": model,
+                "sec_per_note": sec_per_note,
+                "peak_ram": peak_ram,
+                **metrics,
+            }
+            update_model_comparison_md(list(records_map.values()))
+    finally:
+        CONFIG_PATH.write_text(orig_config_text)
+        print("\nRestored original config.")
 
     print("\nModel comparison completed successfully!")
 

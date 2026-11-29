@@ -1,10 +1,10 @@
 import { FilePlus2, Printer } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from './api'
-import { SIDEBAR_W, Sidebar, type Page } from './components/Sidebar'
+import { Sidebar } from './components/Sidebar'
 import { CaseSummary } from './components/CaseSummary'
 import { Button, Spinner } from './components/ui'
-import { ACTIONABLE, RECON_TYPES, TRIAGE_TYPES, initials } from './lib'
+import { ACTIONABLE, RECON_TYPES, SIDEBAR_W, TRIAGE_TYPES, initials, type Page } from './lib'
 import { Analytics } from './pages/Analytics'
 import { AuditSystem } from './pages/AuditSystem'
 import { InputNote } from './pages/InputNote'
@@ -30,6 +30,8 @@ export default function App() {
   const [analysis, setAnalysis] = useState<Analysis | null>(null)
   const [note, setNote] = useState<{ text: string; label: string; source: string; at: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [correcting, setCorrecting] = useState(false)
+  const [correctedHash, setCorrectedHash] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [llmOnline, setLlmOnline] = useState(false)
   const [auditKey, setAuditKey] = useState(0)
@@ -64,11 +66,11 @@ export default function App() {
   const setMode = (m: string) => { setModeState(m); store('athena-mode', m) }
 
   const runAnalysis = useCallback(async (text: string, label: string, source: string, prior?: string) => {
-    setBusy(true); setError(null)
+    setBusy(true); setError(null); setCorrectedHash(null)
     try {
       const a = await api.analyze(text, mode, prior)
       setAnalysis(a)
-      setNote({ text, label, source, at: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })
+      setNote({ text: a.text, label, source, at: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })
       if (!prior && pageRef.current === 'input') setPage('triage')  // don't pull the user off another page
     } catch (e) {
       setError(`Analysis failed: ${(e as Error).message}`)
@@ -79,7 +81,7 @@ export default function App() {
   // so re-analysing the same note restores them.
   const startNewNote = useCallback(() => {
     setConfirmNew(false)
-    setAnalysis(null); setNote(null); setError(null)
+    setAnalysis(null); setNote(null); setError(null); setCorrectedHash(null)
     setInputKey(k => k + 1)
     setPage('input')
   }, [])
@@ -97,15 +99,22 @@ export default function App() {
 
   const correctMedications = useCallback(async (meds: any[], comment?: string) => {
     if (!analysis) return
-    const updated = await api.correct({
-      report_hash: analysis.report.meta.report_hash,
-      reviewer: reviewer.name,
-      medications: meds,
-      comment: comment ?? null,
-      text: note?.text ?? null,
-    })
-    setAnalysis(updated)
-    setAuditKey(k => k + 1)
+    const hash = analysis.report.meta.report_hash
+    setCorrecting(true)
+    try {
+      const updated = await api.correct({
+        report_hash: hash,
+        reviewer: reviewer.name,
+        medications: meds,
+        comment: comment ?? null,
+        text: note?.text ?? null,
+      })
+      setAnalysis(cur => (cur && cur.report.meta.report_hash === hash ? updated : cur))
+      setCorrectedHash(updated.report.meta.report_hash)
+      setAuditKey(k => k + 1)
+    } finally {
+      setCorrecting(false)
+    }
   }, [analysis, reviewer.name, note?.text])
 
   if (metaError) return (
@@ -135,7 +144,7 @@ export default function App() {
           </div>
           <div className="flex items-center gap-3">
           {analysis && (
-            <Button onClick={requestNewNote} disabled={busy} title="Clear this case and start a new note"
+            <Button onClick={requestNewNote} disabled={busy || correcting} title="Clear this case and start a new note"
               icon={<FilePlus2 size={15} strokeWidth={1.75} aria-hidden />}>New note</Button>
           )}
           {analysis && note && page !== 'input' && (
@@ -158,14 +167,22 @@ export default function App() {
               <button onClick={() => setError(null)} className="font-medium underline cursor-pointer">Dismiss</button>
             </div>
           )}
+          {analysis && analysis.report.meta.warnings.length > 0 && page !== 'input' && page !== 'audit' && page !== 'analytics' && (
+            <div role="status" className="mx-auto mb-5 max-w-[1320px] rounded-md border border-hold-line bg-hold-soft px-4 py-2.5 text-sm text-hold">
+              {analysis.report.meta.warnings.join(' · ')}
+            </div>
+          )}
           {page === 'input' && <InputNote key={inputKey} meta={{ ...meta, llm_online: llmOnline }} mode={mode} busy={busy} error={error}
             onAnalyze={(t, l, s) => runAnalysis(t, l, s)} />}
-          {page === 'triage' && analysis && <Triage a={analysis} meta={meta} reviewer={reviewer.name} onDecide={decide} />}
+          {page === 'triage' && analysis && <Triage key={analysis.report.meta.report_hash} a={analysis} meta={meta} reviewer={reviewer.name} onDecide={decide} />}
           {page === 'diff' && analysis && note && <MedDiff key={analysis.report.meta.report_hash} a={analysis} meta={meta}
             reviewer={reviewer.name} busy={busy} onDecide={decide}
             onPriorList={p => runAnalysis(note.text, `${note.label} + prior list`, note.source, p)} />}
           {page === 'meds' && analysis && note && (
-            <Medications a={analysis} analyzedAt={note.at} reviewer={reviewer.name} onCorrect={correctMedications} />
+            <Medications key={analysis.report.meta.report_hash} a={analysis} analyzedAt={note.at} reviewer={reviewer.name}
+              justCorrected={correctedHash === analysis.report.meta.report_hash}
+              onDismissCorrected={() => setCorrectedHash(null)}
+              onCorrect={correctMedications} />
           )}
           {page === 'analytics' && <Analytics a={analysis} meta={meta} refreshKey={auditKey} />}
           {page === 'audit' && <AuditSystem meta={meta} mode={mode} setMode={setMode} llmOnline={llmOnline} refreshKey={auditKey} />}

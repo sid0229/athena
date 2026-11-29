@@ -1,6 +1,6 @@
 """Specificity experiments for the paper.
 
-    python scripts/eval_specificity.py            # both parts (part B needs Ollama running)
+    python scripts/eval_specificity.py --llm        # both parts (+ Ollama for part B)
 
 A. Drug detection (n2c2 2018 test, cached notes): scispaCy-only vs LLM-only vs Athena hybrid,
    scored per token (is this token part of a Drug mention?) so true negatives exist and
@@ -198,7 +198,7 @@ def main():
     if args.part in ("a", "both"):
         out["A_drug_detection"] = part_a()
     if args.part in ("b", "both"):
-        out["B_interaction_judgement"] = part_b(args.llm or args.part == "both")
+        out["B_interaction_judgement"] = part_b(args.llm)
     path.write_text(json.dumps(out, indent=1))
     print("saved docs/results/specificity.json — draw figures with: python scripts/make_figures.py")
 

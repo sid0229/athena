@@ -33,6 +33,8 @@ def main():
     ap.add_argument("--learning-rate", type=float, default=1e-4)
     ap.add_argument("--adapter-path", default="data/processed/lora/adapters")
     ap.add_argument("--fused-path", default="data/processed/lora/fused_model")
+    ap.add_argument("--de-quantize", action="store_true",
+                    help="Fuse into uncompressed FP16 weights (required for llama.cpp GGUF conversion)")
     ap.add_argument("--ollama-model", default="llama3.2:3b-athena-lora")
     args = ap.parse_args()
 
@@ -66,9 +68,12 @@ def main():
         "--adapter-path", args.adapter_path,
         "--save-path", args.fused_path,
     ]
+    if args.de_quantize:
+        fuse_cmd.append("--de-quantize")
     run(fuse_cmd)
 
-    # 3. Create Ollama model configuration
+    # 3. Create Ollama model configuration (NOTE: Ollama cannot import 4-bit MLX checkpoints directly;
+    # for Ollama use --de-quantize, convert FP16 -> GGUF via llama.cpp convert_hf_to_gguf.py, and point Modelfile at the .gguf)
     print(f"\n=== Step 3: Register Model with Ollama as {args.ollama_model} ===")
     modelfile = ROOT / "data/processed/lora/Modelfile"
     modelfile.write_text(f"""FROM {args.fused_path}

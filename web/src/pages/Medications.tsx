@@ -1,36 +1,52 @@
 import { Check, ChevronDown, ChevronUp, FileText, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState } from 'react'
-import type { Analysis, Medication } from '../types'
-import { cap, disp } from '../lib'
-import { Button, Card, PageHeader, Spinner, cx } from '../components/ui'
+import type { Analysis, Medication, MentionRef } from '../types'
+import { cap, cx, disp } from '../lib'
+import { Button, Card, PageHeader, Spinner } from '../components/ui'
 
 const STATUS: Record<string, string> = { active: 'text-ok', held: 'text-hold', stopped: 'text-critical', mentioned: 'text-muted' }
 const CHECKED = new Set(['mapped'])
 
 interface EditableMed {
   id: string
+  origName: string
   name: string
   raw: string
   strength: string
   route: string
   frequency: string
+  attributes: Record<string, string>
   status: 'active' | 'held' | 'stopped' | 'mentioned'
+  norm_status?: string
   in_admission: boolean
   in_discharge: boolean
+  mentions?: MentionRef[]
+  admission_attributes?: Record<string, string>
+  text_status?: string
+  confidence?: number
+  confidence_parts?: Record<string, number>
   isNew?: boolean
 }
 
 function toEditable(m: Medication): EditableMed {
   return {
     id: m.id,
+    origName: m.name,
     name: m.name,
     raw: m.raw || m.name,
     strength: m.attributes.Strength || '',
     route: m.attributes.Route || '',
     frequency: m.attributes.Frequency || '',
+    attributes: { ...m.attributes },
     status: m.status,
+    norm_status: m.norm_status,
     in_admission: m.in_admission,
     in_discharge: m.in_discharge,
+    mentions: m.mentions,
+    admission_attributes: m.admission_attributes,
+    text_status: m.text_status,
+    confidence: m.confidence,
+    confidence_parts: m.confidence_parts,
   }
 }
 
@@ -38,11 +54,15 @@ export function Medications({
   a,
   analyzedAt,
   reviewer = '',
+  justCorrected = false,
+  onDismissCorrected,
   onCorrect,
 }: {
   a: Analysis
   analyzedAt: string
   reviewer?: string
+  justCorrected?: boolean
+  onDismissCorrected?: () => void
   onCorrect?: (meds: any[], comment?: string) => Promise<void>
 }) {
   const [open, setOpen] = useState<string | null>(null)
@@ -52,15 +72,7 @@ export function Medications({
   const [comment, setComment] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [success, setSuccess] = useState(false)
-
-  // Sync items when new analysis arrives
-  useEffect(() => {
-    setItems(a.report.medications.map(toEditable))
-    setEditing(false)
-    setSuccess(false)
-    setError(null)
-  }, [a.report.meta.report_hash])
+  const nextIdRef = useRef(0)
 
   const meds = a.report.medications
 
@@ -68,7 +80,7 @@ export function Medications({
     setItems(meds.map(toEditable))
     setComment('')
     setError(null)
-    setSuccess(false)
+    onDismissCorrected?.()
     setEditing(true)
   }
 
@@ -79,15 +91,18 @@ export function Medications({
   }
 
   const handleAddMed = () => {
+    nextIdRef.current += 1
     setItems(cur => [
       ...cur,
       {
-        id: `new_${Date.now()}`,
+        id: `new_${nextIdRef.current}`,
+        origName: '',
         name: '',
         raw: '',
         strength: '',
         route: '',
         frequency: '',
+        attributes: {},
         status: 'active',
         in_admission: false,
         in_discharge: true,
@@ -105,8 +120,11 @@ export function Medications({
       cur.map(x => {
         if (x.id !== id) return x
         const updated = { ...x, [field]: val }
-        if (field === 'name' && x.isNew) {
-          updated.raw = val
+        if (field === 'name') {
+          if (x.isNew || val.trim().toLowerCase() !== x.origName.trim().toLowerCase()) {
+            updated.raw = val
+            updated.mentions = undefined
+          }
         }
         return updated
       })
@@ -128,22 +146,29 @@ export function Medications({
     setSaving(true)
     setError(null)
     try {
-      const payload = items.map(m => ({
-        id: m.isNew ? undefined : m.id,
-        name: m.name.trim(),
-        raw: m.raw.trim() || m.name.trim(),
-        status: m.status,
-        attributes: {
-          ...(m.strength.trim() ? { Strength: m.strength.trim() } : {}),
-          ...(m.route.trim() ? { Route: m.route.trim() } : {}),
-          ...(m.frequency.trim() ? { Frequency: m.frequency.trim() } : {}),
-        },
-        in_admission: m.in_admission,
-        in_discharge: m.in_discharge,
-      }))
+      const payload = items.map(m => {
+        const nameChanged = m.isNew || m.name.trim().toLowerCase() !== m.origName.trim().toLowerCase()
+        const attrs = { ...m.attributes }
+        if (m.strength.trim()) attrs.Strength = m.strength.trim(); else delete attrs.Strength
+        if (m.route.trim()) attrs.Route = m.route.trim(); else delete attrs.Route
+        if (m.frequency.trim()) attrs.Frequency = m.frequency.trim(); else delete attrs.Frequency
+        return {
+          ...(m.isNew || nameChanged ? {} : { id: m.id }),
+          name: m.name.trim(),
+          raw: nameChanged ? m.name.trim() : (m.raw.trim() || m.name.trim()),
+          status: m.status,
+          ...(!nameChanged && m.norm_status ? { norm_status: m.norm_status } : {}),
+          attributes: attrs,
+          in_admission: m.in_admission,
+          in_discharge: m.in_discharge,
+          ...(!nameChanged && m.mentions ? { mentions: m.mentions } : {}),
+          ...(!nameChanged && m.admission_attributes ? { admission_attributes: m.admission_attributes } : {}),
+          ...(!nameChanged && m.text_status !== undefined ? { text_status: m.text_status } : {}),
+          ...(!nameChanged && m.confidence !== undefined ? { confidence: m.confidence } : {}),
+          ...(!nameChanged && m.confidence_parts ? { confidence_parts: m.confidence_parts } : {}),
+        }
+      })
       await onCorrect(payload, comment.trim() || undefined)
-      setSuccess(true)
-      setEditing(false)
     } catch (e) {
       setError(`Failed to save correction: ${(e as Error).message}`)
     } finally {
@@ -170,12 +195,12 @@ export function Medications({
         }
       />
 
-      {success && (
+      {justCorrected && (
         <div className="mb-4 flex items-center justify-between rounded-md border border-ok-line bg-ok-soft px-4 py-3 text-sm text-ok">
           <span className="flex items-center gap-2">
             <Check size={16} /> Corrections saved and interaction checks re-run.
           </span>
-          <button onClick={() => setSuccess(false)} className="text-muted hover:text-ink cursor-pointer">
+          <button onClick={() => onDismissCorrected?.()} aria-label="Dismiss message" className="text-muted hover:text-ink cursor-pointer">
             <X size={15} />
           </button>
         </div>
@@ -230,6 +255,7 @@ export function Medications({
                     <td className="py-2.5 pr-3">
                       <input
                         type="text"
+                        aria-label="Drug name"
                         value={m.name}
                         onChange={e => handleFieldChange(m.id, 'name', e.target.value)}
                         placeholder="e.g. Warfarin"
@@ -239,6 +265,7 @@ export function Medications({
                     <td className="py-2.5 pr-3">
                       <input
                         type="text"
+                        aria-label="Strength"
                         value={m.strength}
                         onChange={e => handleFieldChange(m.id, 'strength', e.target.value)}
                         placeholder="e.g. 5 mg"
@@ -248,6 +275,7 @@ export function Medications({
                     <td className="py-2.5 pr-3">
                       <input
                         type="text"
+                        aria-label="Route"
                         value={m.route}
                         onChange={e => handleFieldChange(m.id, 'route', e.target.value)}
                         placeholder="e.g. PO"
@@ -257,6 +285,7 @@ export function Medications({
                     <td className="py-2.5 pr-3">
                       <input
                         type="text"
+                        aria-label="Frequency"
                         value={m.frequency}
                         onChange={e => handleFieldChange(m.id, 'frequency', e.target.value)}
                         placeholder="e.g. daily"
@@ -265,6 +294,7 @@ export function Medications({
                     </td>
                     <td className="py-2.5 pr-3">
                       <select
+                        aria-label="Status"
                         value={m.status}
                         onChange={e => handleFieldChange(m.id, 'status', e.target.value)}
                         className="rounded border border-line bg-surface px-2 py-1 text-sm text-ink outline-none focus:border-ink cursor-pointer"
@@ -459,7 +489,7 @@ function NoteDrawer({ a, onClose }: { a: Analysis; onClose: () => void }) {
   const parts: React.ReactNode[] = []
   let pos = 0
   spans.forEach((s, i) => {
-    if (s.start < pos) return
+    if (s.start < pos || s.start < 0 || s.end <= s.start) return
     parts.push(a.text.slice(pos, s.start))
     parts.push(
       <mark key={i} className={cx('drug', hot.has(s.id) && 'hot')} title={disp(s.name, a.display_names)}>

@@ -1,8 +1,9 @@
 import { Check, ChevronDown, ChevronUp, CircleMinus, Info, List, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { Analysis, Finding, Medication, Meta } from '../types'
-import { disp, lineAt } from '../lib'
-import { Badge, Button, Card, Empty, PageHeader, Spinner, type Tone, cx, useDecision } from '../components/ui'
+import { cap, cx, disp, lineAt } from '../lib'
+import { Badge, Button, Card, Empty, PageHeader, Spinner, type Tone } from '../components/ui'
+import { useDecision } from '../components/useDecision'
 
 type Kind = 'omission' | 'dose' | 'unverified' | 'held' | 'absent' | 'new' | 'same'
 type Filter = 'all' | Kind
@@ -35,7 +36,8 @@ export function MedDiff({ a, meta, reviewer, busy, onDecide, onPriorList }: {
         const f = byId[`OMIT:${m.id}`]
         // No finding = not a reconcilable drug (e.g. a fluid): shown, but not flagged.
         const kind: Kind = !f ? 'absent' : f.tier === 'info' ? 'held' : 'omission'
-        return { m, kind, finding: f, adm: admS, dis: kind === 'held' ? 'Held' : 'Not listed' }
+        const label = kind === 'held' ? (m.text_status ? cap(m.text_status) : 'Stopped / held') : 'Not listed'
+        return { m, kind, finding: f, adm: admS, dis: label }
       }
       if (m.in_discharge && !m.in_admission) return { m, kind: 'new', finding: byId[`NEW:${m.id}`], adm: '—', dis: disS }
       const f = byId[`DOSE:${m.id}`]
@@ -56,16 +58,15 @@ export function MedDiff({ a, meta, reviewer, busy, onDecide, onPriorList }: {
       const t = e.target as HTMLElement
       if (e.metaKey || e.ctrlKey || e.altKey || t.isContentEditable || t.closest('input,textarea,select,[role=dialog]')) return
       if (e.key !== 'j' && e.key !== 'k') return
+      if (!shown.length) return
       e.preventDefault()
-      setCursor(c => {
-        const next = e.key === 'j' ? Math.min(c + 1, shown.length - 1) : Math.max(c - 1, 0)
-        document.getElementById(`diff-row-${shown[next]?.m.id}`)?.focus()
-        return next
-      })
+      const next = e.key === 'j' ? Math.min(cursor + 1, shown.length - 1) : Math.max(cursor - 1, 0)
+      setCursor(next)
+      document.getElementById(`diff-row-${shown[next]?.m.id}`)?.focus()
     }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
-  }, [shown])
+  }, [shown, cursor])
 
   if (kinds.has('discharge') && !kinds.has('admission')) return <PriorListSetup a={a} busy={busy} onPriorList={onPriorList} />
   if (!(kinds.has('admission') && kinds.has('discharge'))) return (
@@ -149,10 +150,10 @@ function DiffRow({ r, a, meta, reviewer, onDecide, open, focused, toggle }: {
         <div className="border-t border-line px-4 pb-4 pt-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <Side title="Admission record" tag={r.m.in_admission ? 'On admission list' : 'Not listed'} tone={r.m.in_admission ? 'ok' : 'neutral'}
-              text={admLine ? lineAt(a.text, admLine.start) : 'Not on the admission medication list.'} />
+              quoted={!!admLine} text={admLine ? lineAt(a.text, admLine.start) : 'Not on the admission medication list.'} />
             <Side title="Discharge plan" tag={r.m.in_discharge ? (flagged ? 'Variance' : 'On discharge list') : 'Not listed'}
               tone={flagged ? 'review' : r.m.in_discharge ? 'ok' : 'neutral'}
-              text={disLine ? lineAt(a.text, disLine.start) : 'Not on the discharge medication list.'} />
+              quoted={!!disLine} text={disLine ? lineAt(a.text, disLine.start) : 'Not on the discharge medication list.'} />
           </div>
           {f && (
             <div className="mt-4 border-t border-line pt-4">
@@ -174,13 +175,15 @@ function DiffRow({ r, a, meta, reviewer, onDecide, open, focused, toggle }: {
   )
 }
 
-const Side = ({ title, tag, tone, text }: { title: string; tag: string; tone: Tone; text: string }) => (
+const Side = ({ title, tag, tone, text, quoted = true }: { title: string; tag: string; tone: Tone; text: string; quoted?: boolean }) => (
   <div>
     <div className="mb-1.5 flex items-center justify-between">
       <span className="eyebrow">{title}</span>
       <span className={cx('meta', tone === 'ok' && 'text-ok', tone === 'review' && 'text-review')}>{tag}</span>
     </div>
-    <div className="min-h-14 rounded-md border border-line px-3 py-2.5 text-sm leading-relaxed text-ink-2">“{text}”</div>
+    <div className={cx('min-h-14 rounded-md border border-line px-3 py-2.5 text-sm leading-relaxed', quoted ? 'text-ink-2' : 'text-muted italic')}>
+      {quoted ? `“${text}”` : text}
+    </div>
   </div>
 )
 
